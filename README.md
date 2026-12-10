@@ -2,11 +2,18 @@
 
 [Русский](README.ru.md)
 
-LibreTale is an independent Android client for DAISY Online Delivery libraries and their audiobook readers. It requires Android 12 (API 31) or later.
+LibreTale is an open-source Android audiobook player for readers who have an account with a **DAISY Online Delivery library**, such as Logos. Sign in with your library account to browse its collection, listen online or download books for later. LibreTale is designed for blind and low-vision readers and requires **Android 12 or later**.
+
+## Highlights
+
+- **Your library’s catalog.** Browse the sections supplied by the server, search by title or author using text or voice, and return to the same position in a list after opening a book.
+- **Online and offline listening.** The player supports LKF audiobooks as well as standard Android audio. Download books for offline playback and resume from your saved position.
+- **Audiobook playback controls.** Adjust speed from 0.5× to 4×, jump between tracks, set a sleep timer and control background playback from the notification.
+- **Accessible, adjustable interface.** Buttons have text labels for TalkBack and Jieshuo. Choose from 40 themes, including 30 dark themes, and adjust text size, interface scale and contrast. The interface is available in English and Russian.
 
 ## Install
 
-Download the signed `LibreTale-<version>.apk` from the [apk folder](apk/) or a stable GitHub release and open it on Android. The public APK has debugging disabled and is signed with the existing LibreTale certificate for in-place updates. The stable release includes `SHA256SUMS.txt` for checking the download.
+Download the signed `LibreTale-<version>.apk` from the [latest stable release](https://github.com/AkhmetshinRustem/LibreTale/releases/latest) or the [apk folder](apk/) and open it on Android. The public APK has debugging disabled and is signed with the existing LibreTale certificate for in-place updates. The stable release includes `SHA256SUMS.txt` for checking the download.
 
 ## Build from source
 
@@ -26,8 +33,8 @@ The version in `app/build.gradle` uses `X.Y.Z` for major, medium and small chang
 
 The network client uses the [DAISY Online Delivery specification](https://daisy.org/activities/standards/dodp/specification-for-the-daisy-online-delivery-protocol-v1/). LibreTale supports standard Android audio and LKF tracks up to 128 MB. LKF tracks are prepared in the private cache, and downloaded books are stored in private app files.
 
-The interface uses native Android controls, labeled actions and headings for screen readers. Device checks cover sign-in, catalog navigation, search, book opening, seeking and pause with TalkBack and Jieshuo, including at the largest text size.
+The interface uses native Android controls, labeled actions and headings for screen readers. When testing on a device, check sign-in, catalog navigation, search, book opening, seeking and pause with TalkBack and Jieshuo, including at the largest text size.
 
 ## License
 
-LibreTale uses the GNU General Public License version 3 only ([GPL-3.0-only](LICENSE)). The [Java adaptation of the LKF decoder](app/src/main/java/org/libretale/reader/LkfDecoder.java) includes the [MIT notice](app/src/main/assets/LKF-LICENSE.txt). The original [LKF module page](https://pkg.go.dev/github.com/kvark128/lkf) is also provided as `lkf-v0.1.0-source.zip` with the LibreTale release.
+LibreTale uses the GNU General Public License version 3 only ([GPL-3.0-only](LICENSE)). The [Java adaptation of the LKF decoder](app/src/main/java/org/libretale/reader/LkfDecoder.java) includes the [MIT notice](app/src/main/assets/LKF-LICENSE.txt). The original [LKF module](https://pkg.go.dev/github.com/kvark128/lkf) sources for v0.1.0 are included with the LibreTale release as `lkf-v0.1.0-source.zip`.
