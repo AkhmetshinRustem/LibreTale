@@ -1,63 +1,33 @@
 # LibreTale
 
-[English](README.en.md)
+[Русский](README.ru.md)
 
-Независимый Android-клиент для библиотек DAISY Online Delivery. Минимальная версия Android 12 (API 31).
+LibreTale is an independent Android client for DAISY Online Delivery libraries and their audiobook readers. It requires Android 12 (API 31) or later.
 
-Для обычной установки скачайте подписанный [APK из папки apk](apk/). Тестовая сборка из инструкций ниже предназначена для разработки.
+## Install
 
-## Сборка
+Download the signed `LibreTale-<version>.apk` from the [apk folder](apk/) or a stable GitHub release and open it on Android. The public APK has debugging disabled and is signed with the existing LibreTale certificate for in-place updates. The stable release includes `SHA256SUMS.txt` for checking the download.
 
-Установите JDK 17 или новее, Android SDK Platform 35 и Build Tools 35.0.0. Откройте папку в Android Studio или задайте путь к SDK через `ANDROID_HOME`. В Windows из корня проекта выполните `.\gradlew.bat :app:assembleDebug :app:lintDebug`. В Linux и macOS выполните `sh ./gradlew :app:assembleDebug :app:lintDebug`. Тестовый APK появится в `app/build/outputs/apk/debug/`. При первой сборке Gradle может скачать зависимости.
+## Build from source
 
-## Номера версий
+Install JDK 17 or later, Android SDK Platform 35 and Build Tools 35.0.0. Open the project in Android Studio or set `ANDROID_HOME` to the SDK path. Run `.\gradlew.bat :app:assembleDebug :app:lintDebug` on Windows or `sh ./gradlew :app:assembleDebug :app:lintDebug` on Linux and macOS. The test APK is written to `app/build/outputs/apk/debug/`. Gradle may download dependencies on the first build.
 
-Версия имеет формат `X.Y.Z`. Разряд выбирается по самому крупному изменению в выпуске. Разряды справа от изменённого сбрасываются в ноль.
+The version in `app/build.gradle` uses `X.Y.Z` for major, medium and small changes. Advancing a component resets the components to its right. Each release increments Android's `versionCode`.
 
-| Масштаб изменений | Разряд | Пример для версии `0.5.0` |
-| --- | --- | --- |
-| Масштабные | Первый, `X` | `1.0.0` |
-| Средние | Второй, `Y` | `0.6.0` |
-| Небольшие | Третий, `Z` | `0.5.1` |
+## Use
 
-В `app/build.gradle` видимая версия задаётся в `versionName` и автоматически попадает в имя файла `LibreTale-X.Y.Z.apk`. Служебный номер Android `versionCode` увеличивается на единицу при каждом выпуске.
+- Sign in with a compatible library address and your credentials. Add and switch accounts in Settings → Accounts. The password is visible while editing the active account and is stored encrypted with Android Keystore.
+- Search by text or voice, browse the menu supplied by your library, and return to the previous catalog list at its saved position. My Books contains added and downloaded titles. Downloaded books are available offline.
+- Play from the saved position, adjust speed, and manage background playback from the notification. Play and pause are available in the collapsed notification. Skip and hide are available in the expanded notification.
+- The player shows elapsed and remaining time for the book and track. Approximate durations are marked `≈`. Ratings and reviews appear when the library provides them. Descriptions use available results from the library, FantLab, Wikipedia and Open Library, with sources shown separately.
+- The interface supports Russian and English. By default it uses the system language where supported and English otherwise. Settings include 30 dark and 10 light themes, Dark Olive by default, high contrast, and adjustable text size and weight.
 
-## Использование
+## Compatibility and accessibility
 
-При первом входе укажите адрес совместимой библиотеки, логин и пароль. Добавлять и переключать сохранённые входы можно в разделе «Настройки → Учётные записи».
+The network client uses the [DAISY Online Delivery specification](https://daisy.org/activities/standards/dodp/specification-for-the-daisy-online-delivery-protocol-v1/). LibreTale supports standard Android audio and LKF tracks up to 128 MB. LKF tracks are prepared in the private cache, and downloaded books are stored in private app files.
 
-При редактировании активной учётной записи пароль виден в поле ввода. Язык интерфейса можно выбрать в разделе «Настройки → Язык приложения». По умолчанию используется язык системы, для остальных языков доступен английский интерфейс.
+The interface uses native Android controls, labeled actions and headings for screen readers. Device checks cover sign-in, catalog navigation, search, book opening, seeking and pause with TalkBack and Jieshuo, including at the largest text size.
 
-Вкладка «Библиотека» содержит текстовый и голосовой поиск, историю недавно открытых книг из вашей полки и разделы каталога. В «Моих книгах» есть списки добавленных и загруженных книг. Плеер открывает книгу с сохранённой позиции и начинает воспроизведение. Загрузки доступны с экрана входа, если соединения с библиотекой нет.
+## License
 
-Пункт «Каталог» открывает меню подключённой библиотеки. Набор разделов и их порядок задаёт сервер. Системная кнопка или жест «Назад» возвращают к предыдущему уровню с сохранением позиции списка.
-
-Фоновое воспроизведение использует уведомление и службу Android. Скорость по умолчанию, реакцию на временную потерю аудиофокуса, тему, размер и жирность текста можно изменить в настройках.
-
-Системный значок уведомления изображает раскрытую книгу и восход. Воспроизведение и пауза доступны в свёрнутом виде, перемотка и скрытие — в развёрнутом.
-
-В «Настройки → Оформление → Тема» доступны 30 тёмных и 10 светлых тем с цветными образцами. Тема по умолчанию — «Олива · тёмная». Мягкий градиент используется на общем фоне, карточки и кнопки однотонные. Контрастный режим использует однотонный фон и чёткие границы элементов.
-
-В плеере отображается прослушанное и оставшееся время по книге и по текущему фрагменту. Приложение параллельно ищет описания в каталоге и карточке библиотеки, на ФантЛабе, в Википедии и Open Library. Каждое найденное описание показывается со своим источником. Уведомление с управлением можно скрыть или отключить в настройках воспроизведения.
-
-Данные подключения хранятся на устройстве. Пароль шифруется ключом Android Keystore.
-
-## Совместимость
-
-Сетевой код написан по [публичной спецификации DAISY Online Delivery](https://daisy.org/activities/standards/dodp/specification-for-the-daisy-online-delivery-protocol-v1/). Интерфейс, ресурсы и иконка созданы для этого проекта.
-
-Плеер поддерживает стандартное аудио Android и дорожки LKF размером до 128 МБ. Дорожка LKF загружается перед воспроизведением и обрабатывается во временном файле в приватном кэше. При загрузке целой книги дорожки хранятся в приватных файлах приложения. Декодер адаптирован из [kvark128/lkf v0.1.0](https://pkg.go.dev/github.com/kvark128/lkf@v0.1.0) на условиях MIT. Уведомление об авторстве включено в исходники и APK.
-
-Оценки и отзывы доступны в плеере, если библиотека их предоставила. Приблизительная длительность помечается знаком `≈`.
-
-В интерфейсе используются системные семантические элементы Android, подписи полей, заголовки для экранных дикторов и масштабирование текста. При проверке на устройстве пройдите вход, каталог, поиск, открытие книги, перемотку и паузу с TalkBack и Jieshuo, включая максимальный размер шрифта.
-
-## Установка
-
-Откройте папку [apk](apk/) или стабильный выпуск GitHub, скачайте `LibreTale-<версия>.apk` и откройте его на Android. Публичный APK собран без отладки и подписан прежним сертификатом LibreTale для обновления установленного приложения. Для проверки загрузки используйте `SHA256SUMS.txt` из выпуска.
-
-## Лицензия
-
-LibreTale распространяется по GNU General Public License версии 3 (`GPL-3.0-only`). Полный текст находится в [LICENSE](LICENSE). Для заимствованного кода декодера LKF сохранены условия MIT и [уведомление об авторстве](app/src/main/assets/LKF-LICENSE.txt).
-
-Адаптированный декодер находится в [LkfDecoder.java](app/src/main/java/org/libretale/reader/LkfDecoder.java). Исходный код LKF v0.1.0 доступен в [карточке модуля LKF](https://pkg.go.dev/github.com/kvark128/lkf) и в архиве `lkf-v0.1.0-source.zip` во вложениях выпуска LibreTale.
+LibreTale uses the GNU General Public License version 3 only ([GPL-3.0-only](LICENSE)). The [Java adaptation of the LKF decoder](app/src/main/java/org/libretale/reader/LkfDecoder.java) includes the [MIT notice](app/src/main/assets/LKF-LICENSE.txt). The original [LKF module page](https://pkg.go.dev/github.com/kvark128/lkf) is also provided as `lkf-v0.1.0-source.zip` with the LibreTale release.
