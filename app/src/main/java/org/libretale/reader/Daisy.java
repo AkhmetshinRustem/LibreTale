@@ -1,0 +1,423 @@
+package org.libretale.reader;
+
+import static org.libretale.reader.AppLanguage.tr;
+
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import org.w3c.dom.Node;
+import org.w3c.dom.NodeList;
+import org.xml.sax.InputSource;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.StringReader;
+import java.net.CookieManager;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import javax.xml.parsers.DocumentBuilderFactory;
+
+final class Daisy {
+    private static final String NS = "http://www.daisy.org/ns/daisy-online/";
+    private final URL endpoint;
+    private final CookieManager cookies = new CookieManager();
+    private boolean browse;
+    private boolean search;
+    private boolean back;
+    private boolean newBooks;
+
+    Daisy(String address) throws Exception {
+        String entered = address.trim();
+        if (entered.matches("(?i)(https?://)?(www\\.)?av3715\\.ru/?")) {
+            entered = "https://do.av3715.ru";
+        }
+        try {
+            endpoint = new URL(entered.contains("://") ? entered : "https://" + entered);
+        } catch (java.net.MalformedURLException error) {
+            throw new IOException(tr(R.string.ui_check_the_server_address_for_logos_use_https));
+        }
+        if (!"https".equals(endpoint.getProtocol()) || endpoint.getHost().isEmpty()
+                || endpoint.getUserInfo() != null || endpoint.getRef() != null) {
+            throw new IOException(tr(R.string.ui_enter_the_full_https_address_of_the_library));
+        }
+    }
+
+    void login(String name, String password) throws Exception {
+        Document response = loginStep("logOn", tag("username", name) + tag("password", password), tr(R.string.ui_sign_in_2));
+        if (!confirmed(response, "logOn")) {
+            throw new IOException(tr(R.string.ui_the_server_rejected_the_sign_in_check_your));
+        }
+        Document service = loginStep("getServiceAttributes", "", tr(R.string.ui_getting_library_information));
+        List<Element> methods = elements(first(service, "supportedContentSelectionMethods"), "method");
+        browse = methods.isEmpty() || methods.stream().anyMatch(method -> "BROWSE".equals(value(method)));
+        newBooks = methods.isEmpty() || methods.stream().anyMatch(method -> "OUT_OF_BAND".equals(value(method)));
+        search = truth(value(first(service, "supportsSearch")));
+        back = truth(value(first(service, "supportsServerSideBack")));
+        loginStep("setReadingSystemAttributes", "<d:readingSystemAttributes><d:manufacturer>Book Harbor</d:manufacturer>"
+                + "<d:model>Android</d:model><d:version>0.1</d:version><d:config>"
+                + "<d:supportsMultipleSelections>false</d:supportsMultipleSelections>"
+                + "<d:preferredUILanguage>ru</d:preferredUILanguage>"
+                + "<d:supportedContentFormats><d:contentFormat>audio/mpeg</d:contentFormat></d:supportedContentFormats>"
+                + "<d:supportedContentProtectionFormats/><d:supportedMimeTypes><d:mimeType type='audio/mpeg'/></d:supportedMimeTypes>"
+                + "<d:supportedInputTypes><d:input type='TEXT_ALPHANUMERIC'/><d:input type='TEXT_NUMERIC'/></d:supportedInputTypes>"
+                + "<d:requiresAudioLabels>false</d:requiresAudioLabels></d:config></d:readingSystemAttributes>",
+                tr(R.string.ui_setting_up_the_session));
+    }
+
+    private Document loginStep(String operation, String body, String stage) throws IOException {
+        try {
+            return call(operation, body);
+        } catch (java.net.UnknownHostException error) {
+            throw new IOException(stage + tr(R.string.ui_server_address_not_found));
+        } catch (java.net.SocketTimeoutException error) {
+            throw new IOException(stage + tr(R.string.ui_the_server_did_not_respond_in_time));
+        } catch (javax.net.ssl.SSLException error) {
+            throw new IOException(stage + tr(R.string.ui_android_could_not_establish_a_secure_connection));
+        } catch (org.xml.sax.SAXException error) {
+            throw new IOException(stage + tr(R.string.ui_the_server_returned_an_unexpected_soap_response));
+        } catch (IOException error) {
+            String reason = error.getClass() == IOException.class ? error.getMessage() : tr(R.string.ui_the_server_connection_was_interrupted);
+            throw new IOException(stage + " — " + reason);
+        } catch (Exception error) {
+            throw new IOException(stage + tr(R.string.ui_the_response_could_not_be_processed));
+        }
+    }
+
+    boolean canBrowse() { return browse; }
+    boolean canSearch() { return search; }
+    boolean canGoBack() { return back; }
+    boolean hasNewBooks() { return newBooks; }
+    boolean isLogos() { return endpoint.getHost().equalsIgnoreCase("do.av3715.ru"); }
+
+    private static boolean confirmed(Document response, String operation) {
+        Element result = first(response, operation + "Result");
+        return truth(value(result != null ? result : first(response, operation + "Response")));
+    }
+
+    private static boolean truth(String result) {
+        return "true".equals(result) || "1".equals(result);
+    }
+
+    private long questionsVersion;
+
+    long questionsVersion() { return questionsVersion; }
+
+    Document questions(String id, String answer) throws Exception {
+        questionsVersion++;
+        return call("getQuestions", "<d:userResponses><d:userResponse questionID='"
+                + xml(id) + "'" + (answer.isEmpty() ? "" : " value='" + xml(answer) + "'")
+                + "/></d:userResponses>");
+    }
+
+    void logout() throws Exception {
+        call("logOff", "");
+    }
+
+    String positionKey(String bookId) {
+        return "position/" + endpoint.toExternalForm() + "/" + bookId;
+    }
+
+    Document list(String id, int offset) throws Exception {
+        return list(id, offset, 30);
+    }
+
+    private Document list(String id, int offset, int count) throws Exception {
+        return call("getContentList", tag("id", id) + tag("firstItem", String.valueOf(offset))
+                + tag("lastItem", String.valueOf(offset + count - 1)));
+    }
+
+    static final class BookEntry {
+        final String id;
+        final String title;
+        final BookFacts facts;
+
+        BookEntry(String id, String title) {
+            this(id, title, BookFacts.UNKNOWN);
+        }
+
+        BookEntry(String id, String title, BookFacts facts) {
+            this.id = id;
+            this.title = title;
+            this.facts = facts;
+        }
+
+        static BookEntry from(Element item) {
+            return new BookEntry(item.getAttribute("id"), label(item, tr(R.string.ui_untitled_book)), BookFacts.fromDaisy(item));
+        }
+    }
+
+    List<BookEntry> allBooks(String id) throws Exception {
+        List<BookEntry> books = new ArrayList<>();
+        java.util.Set<String> ids = new java.util.HashSet<>();
+        int offset = 0;
+        for (;;) {
+            if (Thread.currentThread().isInterrupted()) throw new IOException(tr(R.string.ui_list_loading_was_interrupted));
+            Element page = first(list(id, offset, 100), "contentList");
+            if (page == null) throw new IOException(tr(R.string.ui_the_library_did_not_return_a_book_list));
+            List<Element> entries = elements(page, "contentItem");
+            int before = books.size();
+            for (Element item : entries) {
+                String contentId = item.getAttribute("id");
+                if (!contentId.isEmpty() && ids.add(contentId)) {
+                    books.add(BookEntry.from(item));
+                }
+            }
+            offset += entries.size();
+            if (entries.isEmpty() || books.size() == before) return books;
+            try {
+                if (offset >= Integer.parseInt(page.getAttribute("totalItems"))) return books;
+            } catch (NumberFormatException ignored) { }
+        }
+    }
+
+    Document resources(String id, boolean borrow) throws Exception {
+        String content = tag("contentID", id);
+        if (borrow) {
+            call("getContentMetadata", content);
+            if (!confirmed(call("issueContent", content), "issueContent")) {
+                throw new IOException(tr(R.string.ui_the_library_did_not_issue_the_book));
+            }
+        }
+        return call("getContentResources", content);
+    }
+
+    Document metadata(String id) throws Exception {
+        return call("getContentMetadata", tag("contentID", id));
+    }
+
+    void returnBook(String id) throws Exception {
+        if (!confirmed(call("returnContent", tag("contentID", id)), "returnContent")) {
+            throw new IOException(tr(R.string.ui_the_server_did_not_remove_the_book_from));
+        }
+    }
+
+    void saveAudio(URL url, boolean lkf, OutputStream destination) throws Exception {
+        if (lkf) {
+            downloadLkf(url, destination);
+            return;
+        }
+        HttpURLConnection connection = audioConnection(url);
+        try (InputStream input = connection.getInputStream()) {
+            byte[] bytes = new byte[32768];
+            int count;
+            long total = 0;
+            while ((count = input.read(bytes)) != -1) {
+                if (Thread.currentThread().isInterrupted()) throw new IOException(tr(R.string.ui_download_interrupted));
+                total += count;
+                if (total > 128L * 1024 * 1024) throw new IOException(tr(R.string.ui_the_track_exceeds_128_mb));
+                destination.write(bytes, 0, count);
+            }
+            if (total == 0) throw new IOException(tr(R.string.ui_the_server_returned_an_empty_track));
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    URL resource(String uri) throws Exception {
+        URL url = new URL(endpoint, uri);
+        if (!"https".equals(url.getProtocol()) || url.getUserInfo() != null) {
+            throw new IOException(tr(R.string.ui_the_library_did_not_provide_a_secure_audio));
+        }
+        return url;
+    }
+
+    Map<String, List<String>> headers(URL url) throws Exception {
+        return cookies.get(url.toURI(), java.util.Collections.emptyMap());
+    }
+
+    void downloadLkf(URL url, OutputStream output) throws Exception {
+        try (InputStream input = openLkf(url)) {
+            LkfDecoder.decode(input, output);
+        }
+    }
+
+    private InputStream openLkf(URL url) throws Exception {
+        HttpURLConnection connection = audioConnection(url, "bytes=0-262143");
+        if (connection.getResponseCode() == 200) {
+            try {
+                return new java.io.FilterInputStream(connection.getInputStream()) {
+                    @Override public void close() throws IOException {
+                        try { super.close(); }
+                        finally { connection.disconnect(); }
+                    }
+                };
+            } catch (IOException error) {
+                connection.disconnect();
+                throw error;
+            }
+        }
+        return new LkfDownload(this, url, connection);
+    }
+
+    private HttpURLConnection audioConnection(URL url) throws Exception {
+        return audioConnection(url, null);
+    }
+
+    HttpURLConnection audioConnection(URL url, String range) throws Exception {
+        return resourceConnection(url, range, true);
+    }
+
+    PlaylistDurations playlist(Document resources) {
+        for (Element entry : elements(resources, "resource")) {
+            String local = entry.getAttribute("localURI").toLowerCase(java.util.Locale.ROOT);
+            String uri = entry.getAttribute("uri");
+            String mime = entry.getAttribute("mimeType");
+            if (mime.isEmpty()) mime = entry.getAttribute("type");
+            if (uri.isEmpty() || !(local.endsWith(".m3u") || local.endsWith(".m3u8")
+                    || uri.toLowerCase(java.util.Locale.ROOT).matches(".*\\.m3u8?([?#].*)?")
+                    || mime.toLowerCase(java.util.Locale.ROOT).contains("mpegurl"))) continue;
+            try {
+                HttpURLConnection connection = resourceConnection(resource(uri), null, false);
+                try (InputStream input = connection.getInputStream()) {
+                    byte[] bytes = new byte[524289];
+                    int length = 0;
+                    while (length < bytes.length) {
+                        int count = input.read(bytes, length, bytes.length - length);
+                        if (count < 0) break;
+                        length += count;
+                    }
+                    if (length == bytes.length) continue;
+                    String text = new String(bytes, 0, length, StandardCharsets.UTF_8);
+                    if (text.indexOf('\uFFFD') >= 0) {
+                        text = new String(bytes, 0, length, java.nio.charset.Charset.forName("windows-1251"));
+                    }
+                    return PlaylistDurations.parse(text);
+                } finally {
+                    connection.disconnect();
+                }
+            } catch (Exception ignored) { }
+        }
+        return PlaylistDurations.parse("");
+    }
+
+    private HttpURLConnection resourceConnection(URL url, String range, boolean audioOnly) throws Exception {
+        for (int hop = 0; hop < 6; hop++) {
+            HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+            boolean handedOff = false;
+            try {
+                connection.setInstanceFollowRedirects(false);
+                connection.setConnectTimeout(12000);
+                connection.setReadTimeout(12000);
+                if (range != null) connection.setRequestProperty("Range", range);
+                connection.setRequestProperty("Accept-Encoding", "identity");
+                for (Map.Entry<String, List<String>> header : headers(url).entrySet()) {
+                    for (String item : header.getValue()) connection.addRequestProperty(header.getKey(), item);
+                }
+                int code = connection.getResponseCode();
+                cookies.put(url.toURI(), connection.getHeaderFields());
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    String location = connection.getHeaderField("Location");
+                    if (location == null) throw new IOException(tr(R.string.ui_the_server_did_not_specify_the_audio_track));
+                    url = new URL(url, location);
+                    if (!"https".equals(url.getProtocol()) || url.getUserInfo() != null) {
+                        throw new IOException(tr(R.string.ui_the_server_redirected_audio_to_an_unsupported_address));
+                    }
+                    continue;
+                }
+                if (code == 401 || code == 403) {
+                    throw new IOException(tr(R.string.ui_the_server_restricted_access_to_audio_sign_in));
+                }
+                if (code != 200 && !(range != null && code == 206)) {
+                    throw new IOException(tr(R.string.ui_the_audio_server_returned_http) + code + ".");
+                }
+                String type = connection.getContentType();
+                if (audioOnly && type != null) {
+                    String mime = type.toLowerCase(java.util.Locale.ROOT);
+                    if (mime.startsWith("text/") || mime.contains("xml") || mime.contains("json")) {
+                        throw new IOException(tr(R.string.ui_the_server_returned_text_instead_of_an_audio));
+                    }
+                }
+                handedOff = true;
+                return connection;
+            } finally {
+                if (!handedOff) connection.disconnect();
+            }
+        }
+        throw new IOException(tr(R.string.ui_the_server_redirected_the_audio_too_many_times));
+    }
+
+    private Document call(String operation, String arguments) throws Exception {
+        String soap = "<s:Envelope xmlns:s='http://schemas.xmlsoap.org/soap/envelope/' xmlns:d='"
+                + NS + "'><s:Body><d:" + operation + ">" + arguments + "</d:" + operation + "></s:Body></s:Envelope>";
+        byte[] body = soap.getBytes(StandardCharsets.UTF_8);
+        HttpURLConnection connection = (HttpURLConnection) endpoint.openConnection();
+        try {
+            connection.setConnectTimeout(15000);
+            connection.setReadTimeout(20000);
+            connection.setInstanceFollowRedirects(false);
+            connection.setRequestMethod("POST");
+            connection.setRequestProperty("Content-Type", "text/xml; charset=utf-8");
+            connection.setRequestProperty("SOAPAction", "\"" + NS + operation + "\"");
+            for (Map.Entry<String, List<String>> header : headers(endpoint).entrySet()) {
+                for (String item : header.getValue()) connection.addRequestProperty(header.getKey(), item);
+            }
+            connection.setDoOutput(true);
+            connection.setFixedLengthStreamingMode(body.length);
+            try (OutputStream output = connection.getOutputStream()) { output.write(body); }
+            int status = connection.getResponseCode();
+            cookies.put(endpoint.toURI(), connection.getHeaderFields());
+            if (status >= 300 && status < 400) throw new IOException(tr(R.string.ui_the_server_redirected_the_request_enter_the_final));
+            try (InputStream input = status >= 400 ? connection.getErrorStream() : connection.getInputStream()) {
+                if (input == null) throw new IOException(tr(R.string.ui_the_library_returned_http) + status + ".");
+                DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+                factory.setNamespaceAware(true);
+                javax.xml.parsers.DocumentBuilder builder = factory.newDocumentBuilder();
+                builder.setEntityResolver((publicId, systemId) -> new InputSource(new StringReader("")));
+                java.io.ByteArrayOutputStream data = new java.io.ByteArrayOutputStream();
+                byte[] buffer = new byte[8192];
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    if (data.size() + count > 4 * 1024 * 1024) throw new IOException(tr(R.string.ui_the_library_response_is_too_large));
+                    data.write(buffer, 0, count);
+                }
+                byte[] payload = data.toByteArray();
+                String xml = new String(payload, StandardCharsets.UTF_8);
+                if (xml.indexOf('\0') >= 0 || xml.contains("<!DOCTYPE")) throw new IOException(tr(R.string.ui_unsupported_xml_format));
+                Document document = builder.parse(new InputSource(new StringReader(xml)));
+                Element fault = first(document, "Fault");
+                if (fault != null || status >= 400) {
+                    if (first(document, "noActiveSession") != null) throw new IOException(tr(R.string.ui_the_session_expired_sign_in_again));
+                    throw new IOException(tr(R.string.ui_the_library_rejected_the_request) + operation + "».");
+                }
+                if (first(document, operation + "Response") == null) throw new IOException(tr(R.string.ui_the_library_returned_an_unexpected_response));
+                return document;
+            }
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    static List<Element> elements(Node node, String name) {
+        List<Element> result = new ArrayList<>();
+        if (node == null) return result;
+        NodeList nodes = node instanceof Document ? ((Document) node).getElementsByTagNameNS("*", name)
+                : ((Element) node).getElementsByTagNameNS("*", name);
+        for (int i = 0; i < nodes.getLength(); i++) result.add((Element) nodes.item(i));
+        return result;
+    }
+
+    static Element first(Node node, String name) {
+        List<Element> found = elements(node, name);
+        return found.isEmpty() ? null : found.get(0);
+    }
+
+    static String value(Node node) {
+        return node == null ? "" : node.getTextContent().trim();
+    }
+
+    static String label(Element element, String fallback) {
+        String text = value(first(first(element, "label"), "text"));
+        return text.isEmpty() ? fallback : text;
+    }
+
+    private static String tag(String name, String value) { return "<d:" + name + ">" + xml(value) + "</d:" + name + ">"; }
+
+    private static String xml(String text) {
+        return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                .replace("'", "&apos;").replace("\"", "&quot;");
+    }
+}

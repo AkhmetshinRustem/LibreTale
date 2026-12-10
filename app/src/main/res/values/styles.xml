@@ -1,0 +1,18 @@
+<resources>
+    <style name="HarborTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#9FE8D3</item>
+        <item name="android:statusBarColor">#10151C</item>
+        <item name="android:navigationBarColor">#10151C</item>
+        <item name="android:windowBackground">#10151C</item>
+        <item name="android:colorBackground">#10151C</item>
+    </style>
+    <style name="NotificationControl">
+        <item name="android:layout_width">48dp</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:scaleType">centerInside</item>
+        <item name="android:tint">?android:attr/textColorPrimary</item>
+        <item name="android:padding">12dp</item>
+        <item name="android:background">?android:attr/selectableItemBackgroundBorderless</item>
+    </style>
+</resources>

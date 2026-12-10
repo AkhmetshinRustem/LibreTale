@@ -1,0 +1,33 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'org.libretale.reader'
+    compileSdk 35
+    buildToolsVersion '35.0.0'
+    defaultConfig {
+        applicationId 'org.libretale.reader'
+        minSdk 31
+        targetSdk 35
+        versionCode 50
+        versionName '0.11.5'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+    if (providers.gradleProperty('signLocalRelease').isPresent()) {
+        def existingKey = rootProject.file('.android-tools/android-home/debug.keystore')
+        if (!existingKey.isFile()) throw new GradleException('Existing local signing keystore required.')
+        signingConfigs.debug.storeFile = existingKey
+        buildTypes.release.signingConfig = signingConfigs.debug
+    }
+    bundle {
+        language {
+            enableSplit = false
+        }
+    }
+    applicationVariants.all { variant ->
+        variant.outputs.all {
+            outputFileName = "LibreTale-${variant.versionName}.apk"
+        }
+    }
+}
