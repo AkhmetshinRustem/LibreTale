@@ -233,20 +233,20 @@ public final class MainActivity extends Activity {
         }
         root.requestApplyInsets();
         setTitle(title);
-        if (!title.isEmpty()) {
-            TextView heading = text(title, 28, true);
-            heading.setLetterSpacing(-0.025f);
-            LinearLayout rule = row();
-            View accent = new View(this);
-            accent.setBackgroundColor(TEAL);
-            rule.addView(accent, new LinearLayout.LayoutParams(dp(48), dp(2)));
-            append(rule, 7);
-        }
+        if (!title.isEmpty()) screenHeading(title);
         if (!subtitle.isEmpty()) text(subtitle, 16, false).setTextColor(MUTED);
         status = text("", 17, false);
         statusAction = null;
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         status.setVisibility(View.GONE);
+    }
+
+    private void screenHeading(String title) {
+        TextView heading = styledText(title, 23, true);
+        heading.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        heading.setTextColor(TEAL);
+        heading.setPadding(0, dp(4), 0, 0);
+        append(heading, 10);
     }
 
     private void applyPalette() {
@@ -970,10 +970,14 @@ public final class MainActivity extends Activity {
         query.setHint(tr(R.string.ui_book_or_author));
         libraryQuery = query;
         query.setText(libraryQueryText);
-        GradientDrawable outline = panel(CARD, 4);
-        outline.setStroke(dp(1), palette.border);
-        outline.setCornerRadius(dp(4));
-        query.setBackground(outline);
+        GradientDrawable outline = panel(CARD, 6);
+        outline.setStroke(Math.max(2, dp(2)), MUTED);
+        GradientDrawable focusedOutline = panel(CARD, 6);
+        focusedOutline.setStroke(Math.max(2, dp(2)), TEAL);
+        android.graphics.drawable.StateListDrawable background = new android.graphics.drawable.StateListDrawable();
+        background.addState(new int[]{android.R.attr.state_focused}, focusedOutline);
+        background.addState(new int[0], outline);
+        query.setBackground(background);
         query.setPadding(dp(12), 0, dp(8), 0);
         query.setMinHeight(touchSize(48));
         query.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
@@ -983,7 +987,9 @@ public final class MainActivity extends Activity {
             submit.run();
             return true;
         });
-        row.addView(query, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams queryParams = new LinearLayout.LayoutParams(0, -2, 1);
+        queryParams.setMarginEnd(dp(6));
+        row.addView(query, queryParams);
         row.addView(icon("⌕", tr(R.string.ui_search), true, submit));
         row.addView(icon("♩", tr(R.string.ui_voice_search), false, () -> dictate(query, submit)));
         append(row, 7);
@@ -2757,7 +2763,7 @@ public final class MainActivity extends Activity {
         toolbar.addView(downloadButton);
         append(toolbar, 5);
         refreshPlayerActions();
-        text(playback.bookTitle, 23, true);
+        screenHeading(playback.bookTitle);
         if (!playback.author.isEmpty() || !playback.narrator.isEmpty()) {
             String byline = playback.author.isEmpty() ? "" : tr(R.string.ui_author) + playback.author;
             if (!playback.narrator.isEmpty()) byline += (byline.isEmpty() ? "" : "\n") + tr(R.string.ui_narrator) + playback.narrator;
