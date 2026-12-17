@@ -77,6 +77,15 @@ public final class MainActivity extends Activity {
     private android.widget.ListView returnableBookList;
     private Runnable returnFromPlayer;
     private Runnable catalogBack;
+    private CatalogPage currentCatalog;
+    private EditText libraryQuery;
+    private String libraryQueryText = "";
+    private String currentSearch = "";
+    private Bundle restoreScreen;
+    private String settingsPage = "";
+    private String restorePlayerId;
+    private int restoreListRow = -1;
+    private int restoreListOffset;
     private DownloadQueue downloads;
     private final DownloadQueue.Listener downloadListener = this::finishDownload;
     private final ExecutorService reviewsWorker = Executors.newSingleThreadExecutor();
@@ -136,13 +145,26 @@ public final class MainActivity extends Activity {
         if (state == null) playback.notifications.restoreVisibility();
         playback.attach(playbackChanged, reason -> { if (showingPlayer) message(reason); });
         savedLogin = new SavedLogin(preferences);
+        restoreScreen = state;
         downloads = ((ReaderApplication) getApplication()).downloads();
         downloads.attach(downloadListener);
         networkWasAvailable = hasNetwork();
         offlineShell = preferences.contains("address") || records("downloads").length() > 0 || !networkWasAvailable;
-        if (offlineShell) shelf(1);
+        if (offlineShell) {
+            if (state != null && state.getInt("tab") == 2) restoreSettings(state.getString("settings", ""));
+            else shelf(1);
+            if (!networkWasAvailable && state != null && recordKey("downloads").equals(state.getString("account"))) {
+                JSONObject downloaded = record("downloads", state.getString("player", ""));
+                if (downloaded != null) {
+                    restorePlayerId = downloaded.optString("id");
+                    openDownloaded(downloaded);
+                }
+                restoreCatalogScroll(state.getInt("scroll"));
+            }
+        }
         else if (savedLogin.accounts().isEmpty()) loginScreen();
         else accountsScreen();
+        if (getIntent().getBooleanExtra("showDownloads", false)) shelf(1);
         if (playback.notifications.shouldResume(getIntent())) resumeFromNotification();
         playback.refreshNotification();
         if (!playback.notifications.selection().optString("id").isEmpty()) requestNotificationPermission(false);
@@ -168,6 +190,11 @@ public final class MainActivity extends Activity {
         returnableBookList = null;
         returnFromPlayer = null;
         catalogBack = null;
+        currentCatalog = null;
+        currentSearch = "";
+        settingsPage = "";
+        if (libraryQuery != null) libraryQueryText = libraryQuery.getText().toString();
+        libraryQuery = null;
         playerDetailsRequest = null;
         miniControlsMounted = false;
         miniPlayer = null;
@@ -382,10 +409,6 @@ public final class MainActivity extends Activity {
         private final TextView fixedMetadata;
 
         BookRow(Runnable open) {
-            this(open, false);
-        }
-
-        BookRow(Runnable open, boolean stableDetails) {
             super(MainActivity.this);
             setGravity(Gravity.CENTER_VERTICAL);
             setPaddingRelative(dp(8), dp(9), dp(8), dp(9));
@@ -412,15 +435,11 @@ public final class MainActivity extends Activity {
             details.setPadding(0, dp(4), 0, 0);
             details.setLineSpacing(dp(2), 1f);
             labels.addView(details);
-            if (stableDetails) {
-                fixedMetadata = caption("", 12, MUTED);
-                fixedMetadata.setPadding(0, dp(4), 0, 0);
-                fixedMetadata.setLines(2);
-                fixedMetadata.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                labels.addView(fixedMetadata);
-            } else {
-                fixedMetadata = null;
-            }
+            fixedMetadata = caption("", 12, MUTED);
+            fixedMetadata.setPadding(0, dp(4), 0, 0);
+            fixedMetadata.setLines(2);
+            fixedMetadata.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            labels.addView(fixedMetadata);
             addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
         }
 
@@ -456,10 +475,8 @@ public final class MainActivity extends Activity {
             String creator = split > 0 ? title.substring(0, split) : "";
             byline = narration.isEmpty() ? creator : creator.isEmpty() ? narration : creator + " · " + narration;
             headline.setText(work);
-            if (fixedMetadata != null) {
-                details.setText(byline);
-                details.setVisibility(byline.isEmpty() ? View.GONE : View.VISIBLE);
-            }
+            details.setText(byline);
+            details.setVisibility(byline.isEmpty() ? View.GONE : View.VISIBLE);
             refreshDetails();
             if (isAttachedToWindow()) scheduleVisibleDetails();
         }
@@ -475,12 +492,7 @@ public final class MainActivity extends Activity {
                     : approximate > 0 ? "≈ " + time(approximate) : "—";
             String size = facts.bytes > 0 ? megabytes(facts.bytes) : "—";
             String metadata = tr(R.string.ui_duration) + duration + tr(R.string.ui_size) + size;
-            if (fixedMetadata != null) {
-                if (!metadata.contentEquals(fixedMetadata.getText())) fixedMetadata.setText(metadata);
-            } else {
-                String detail = (byline.isEmpty() ? "" : byline + "\n") + metadata;
-                if (!detail.contentEquals(details.getText())) details.setText(detail);
-            }
+            if (!metadata.contentEquals(fixedMetadata.getText())) fixedMetadata.setText(metadata);
             String spoken = book.title + ". "
                     + (facts.duration > 0 ? tr(R.string.ui_book_duration) + spokenTime(facts.duration)
                     : approximate > 0 ? tr(R.string.ui_approximate_book_duration) + spokenTime(approximate) : tr(R.string.ui_duration_unknown))
@@ -525,6 +537,7 @@ public final class MainActivity extends Activity {
     private void accountsScreen() {
         selectedTab = 2;
         screen(tr(R.string.ui_accounts), "");
+        settingsPage = "accounts";
         List<SavedLogin.Account> accounts = savedLogin.accounts();
         for (SavedLogin.Account account : accounts) {
             boolean active = savedLogin.active(account);
@@ -636,6 +649,7 @@ public final class MainActivity extends Activity {
             }
             if (switching) resetPlayerForAccount();
             library = client;
+            downloads.connect(recordKey("downloads"), client);
             resetBookDetails();
             catalogAddress = server;
             if (client.isLogos()) {
@@ -645,7 +659,10 @@ public final class MainActivity extends Activity {
             if (passwordField != null) passwordField.setText("");
             passwordField = null;
             if (resumeBookId != null) resumeFromNotification();
-            else if (!showingPlayer) home();
+            else if (getIntent().getBooleanExtra("showDownloads", false)) {
+                getIntent().removeExtra("showDownloads");
+                shelf(1);
+            } else if (!showingPlayer && !restoreConnectedScreen()) home();
         });
     }
 
@@ -661,13 +678,13 @@ public final class MainActivity extends Activity {
         }
         selectedTab = 0;
         screen(tr(R.string.ui_library), "");
-        searchBar();
+        if (library.canSearch() || library.canBrowse() || library.isLogos()) searchBar();
         Button catalog = catalogLink(tr(R.string.ui_catalog), this::openCatalog);
         catalog.setBackground(surface(CARD));
         catalog.setPaddingRelative(dp(24), dp(6), dp(12), dp(6));
         catalog.setCompoundDrawablesRelative(tintedIcon(R.drawable.ic_shelf_library, TEAL, 20),
                 null, catalog.getCompoundDrawablesRelative()[2], null);
-        append(catalog, 12);
+        if (library.canBrowse() || library.isLogos()) append(catalog, 12);
         text(tr(R.string.ui_keep_listening), 19, true);
         JSONArray recent = records("recent");
         if (recent.length() == 0) text(tr(R.string.ui_recently_opened_books_appear_here), 14, false);
@@ -679,13 +696,23 @@ public final class MainActivity extends Activity {
                         () -> openBook(title, book.optString("id"), !book.optBoolean("added", true))), 3);
             }
         }
-        text(tr(R.string.ui_recently_added), 19, true);
-        LinearLayout preview = new LinearLayout(this);
-        preview.setOrientation(LinearLayout.VERTICAL);
-        append(preview, 5);
-        catalogAction(tr(R.string.ui_all_recently_added), () -> category(tr(R.string.ui_recently_added), "newbyweek", "нов", false));
+        if (library.isLogos() || library.hasNewBooks()) {
+            text(tr(R.string.ui_recently_added), 19, true);
+            if (library.isLogos()) {
+                LinearLayout preview = new LinearLayout(this);
+                preview.setOrientation(LinearLayout.VERTICAL);
+                append(preview, 5);
+                catalogAction(tr(R.string.ui_all_recently_added),
+                        () -> category(tr(R.string.ui_recently_added), "newbyweek", "нов", false));
+                loadNewPreview(preview);
+            } else {
+                catalogAction(tr(R.string.ui_all_recently_added), () -> {
+                    screen(tr(R.string.ui_recently_added), "");
+                    showBookList("new", true, new ArrayList<>());
+                });
+            }
+        }
         navigation();
-        if (library.canBrowse() || library.isLogos()) loadNewPreview(preview);
     }
 
     private void catalogAction(String title, Runnable open) {
@@ -852,6 +879,7 @@ public final class MainActivity extends Activity {
     private void setIcon(Button button, String glyph, boolean primary, int size) {
         int resource;
         switch (glyph) {
+            case "♙": resource = R.drawable.ic_author_books; break;
             case "⌕": resource = R.drawable.ic_search; break;
             case "♩": resource = R.drawable.ic_mic; break;
             case "▶": resource = R.drawable.ic_play; break;
@@ -890,6 +918,8 @@ public final class MainActivity extends Activity {
         query.setTextColor(INK);
         query.setHintTextColor(MUTED);
         query.setHint(tr(R.string.ui_book_or_author));
+        libraryQuery = query;
+        query.setText(libraryQueryText);
         GradientDrawable outline = panel(CARD, 4);
         outline.setStroke(dp(1), palette.border);
         outline.setCornerRadius(dp(4));
@@ -917,20 +947,93 @@ public final class MainActivity extends Activity {
         ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
                 .hideSoftInputFromWindow(root.getWindowToken(), 0);
         Daisy client = library;
-        request(tr(R.string.ui_searching_for_books), () -> {
-            if (client.isLogos() || (!client.canSearch() && client.canBrowse())) {
-                Document catalog = client.questions("default", "");
-                Element choice = catalogChoice(catalog, "search", "поиск");
-                if (choice != null) return choose(client, choice);
-            }
-            if (client.canSearch()) return client.questions("search", "");
-            throw new java.io.IOException(tr(R.string.ui_this_server_did_not_provide_a_search_form));
-        }, document -> {
+        request(tr(R.string.ui_searching_for_books), () -> searchForm(client), document -> {
             Element input = Daisy.first(document, "inputQuestion");
-            if (input != null) menu(input.getAttribute("id"), query, tr(R.string.ui_search_2));
-            else if (client.canSearch()) menu("search", "", tr(R.string.ui_search_2));
-            else message(tr(R.string.ui_the_server_did_not_provide_a_search_field));
+            if (input != null) {
+                request(tr(R.string.ui_searching_for_books), () -> client.questions(input.getAttribute("id"), query),
+                        results -> showSearchResponse(query, results));
+            } else if (client.canSearch() && Daisy.first(document, "contentListRef") != null) {
+                showSearchResponse(query, document);
+            } else {
+                message(tr(R.string.ui_the_server_did_not_provide_a_search_field));
+            }
         });
+    }
+
+    private Document searchForm(Daisy client) throws Exception {
+        if (client.isLogos() || (!client.canSearch() && client.canBrowse())) {
+            Document catalog = client.questions("default", "");
+            Element choice = catalogChoice(catalog, "search", "поиск");
+            if (choice == null) choice = catalogChoice(catalog, "search", "search");
+            if (choice != null) return choose(client, choice);
+        }
+        if (client.canSearch()) return client.questions("search", "");
+        throw new java.io.IOException(tr(R.string.ui_this_server_did_not_provide_a_search_form));
+    }
+
+    private void openAuthorBooks() {
+        if (!onlineLibrary()) {
+            message(tr(R.string.author_books_online));
+            return;
+        }
+        Daisy client = library;
+        String author = playback.author.trim();
+        String bookId = playback.activeId;
+        Runnable previous = returnFromPlayer;
+        request(tr(R.string.ui_searching_for_books), () -> {
+            Document form = searchForm(client);
+            Element input = Daisy.first(form, "inputQuestion");
+            if (input == null && Daisy.listReference(form).isEmpty() && Daisy.first(form, "contentList") == null) {
+                Element choice = catalogChoice(form, "author", "автор");
+                if (choice == null) choice = catalogChoice(form, "author", "author");
+                if (choice != null) {
+                    form = choose(client, choice);
+                    input = Daisy.first(form, "inputQuestion");
+                }
+            }
+            for (Element field : Daisy.elements(form, "inputQuestion")) {
+                String label = (field.getAttribute("id") + " " + Daisy.label(field, "")).toLowerCase(Locale.ROOT);
+                if (label.contains("author") || label.contains("creator") || label.contains("автор")) {
+                    input = field;
+                    String fieldId = field.getAttribute("id").toLowerCase(Locale.ROOT);
+                    if (fieldId.contains("author") || fieldId.contains("creator")) break;
+                }
+            }
+            Document response = input == null ? form : client.questions(input.getAttribute("id"), author);
+            if (Daisy.listReference(response).isEmpty() && Daisy.first(response, "contentList") == null) {
+                throw new java.io.IOException(tr(R.string.author_books_unavailable));
+            }
+            return response;
+        }, response -> {
+            String title = tr(R.string.author_books_title, author);
+            catalogScreen(title, () -> {
+                if (bookId.equals(playback.activeId) && playback.tracks != null) {
+                    returnFromPlayer = previous;
+                    playerScreen();
+                } else if (previous != null) previous.run();
+                else mainTab();
+            });
+            String reference = Daisy.listReference(response);
+            returnableBookList = reference.isEmpty()
+                    ? mountBookList(true, Daisy.inlineBooks(response))
+                    : showBookList(reference, true, new ArrayList<>());
+            if (reference.isEmpty() && returnableBookList.getCount() == 0) message(tr(R.string.ui_no_books_found));
+        });
+    }
+
+    private void showSearchResponse(String query, Document document) {
+        String reference = Daisy.listReference(document);
+        if (!reference.isEmpty()) {
+            searchResults(reference);
+        } else if (Daisy.first(document, "contentList") != null) {
+            screen(tr(R.string.ui_search_2), "");
+            returnableBookList = mountBookList(true, Daisy.inlineBooks(document));
+            if (returnableBookList.getCount() == 0) message(tr(R.string.ui_no_books_found));
+        } else {
+            showMenu(document, "search", tr(R.string.ui_search_2), CatalogSection.OTHER);
+        }
+        currentSearch = query;
+        restoreBookListViewport();
     }
 
     private Element catalogChoice(Document document, String id, String keyword) {
@@ -952,6 +1055,8 @@ public final class MainActivity extends Activity {
         final Document document;
         Document serverDocument;
         long version;
+        String heading;
+        int parentScroll;
 
         CatalogPage(CatalogPage parent, Element question, Element choice, String answer, Daisy client) throws Exception {
             this.parent = parent;
@@ -1006,8 +1111,12 @@ public final class MainActivity extends Activity {
     private void openCatalogChoice(CatalogPage parent, Element question, Element choice, String answer,
                                    String heading, Runnable back) {
         Daisy client = library;
+        int parentScroll = ((ScrollView) root.getChildAt(0)).getScrollY();
         request(tr(R.string.ui_loading_section), () -> new CatalogPage(parent, question, choice, answer, client),
-                node -> showCatalog(node, heading, back, 0));
+                node -> {
+                    node.parentScroll = parentScroll;
+                    showCatalog(node, heading, back, 0);
+                });
     }
 
     private void restoreCatalogScroll(int position) {
@@ -1036,9 +1145,18 @@ public final class MainActivity extends Activity {
 
     private void showCatalog(CatalogPage node, String heading, Runnable back, int position) {
         catalogScreen(heading, back);
-        String listId = Daisy.value(Daisy.first(node.document, "contentListRef"));
+        currentCatalog = node;
+        node.heading = heading;
+        String listId = Daisy.listReference(node.document);
         if (!listId.isEmpty()) {
             returnableBookList = showBookList(listId, true, new ArrayList<>());
+            restoreBookListViewport();
+            return;
+        }
+        if (Daisy.first(node.document, "contentList") != null) {
+            returnableBookList = mountBookList(true, Daisy.inlineBooks(node.document));
+            if (returnableBookList.getCount() == 0) message(tr(R.string.ui_no_books_found));
+            restoreBookListViewport();
             return;
         }
 
@@ -1331,11 +1449,13 @@ public final class MainActivity extends Activity {
 
     private void playbackSettings() {
         screen(tr(R.string.ui_playback), "");
+        settingsPage = "playback";
         action(tr(R.string.ui_default_speed) + speedLabel(preferences.getFloat("default_speed", 1)), false,
                 () -> chooseSpeed(tr(R.string.ui_default_speed_2), preferences.getFloat("default_speed", 1), value -> {
                     preferences.edit().putFloat("default_speed", value).apply();
                     playbackSettings();
                 }));
+        settingSwitch(tr(R.string.smart_rewind), "smart_rewind", true, () -> {});
         settingSwitch(tr(R.string.ui_pause_during_calls), "pause_on_call", true, () -> {});
         settingSwitch(tr(R.string.ui_background_playback), "background", true, () -> {
             if (!preferences.getBoolean("background", true)) playback.disableBackground();
@@ -1362,6 +1482,7 @@ public final class MainActivity extends Activity {
 
     private void appearanceSettings() {
         screen(tr(R.string.ui_appearance), "");
+        settingsPage = "appearance";
         action(tr(R.string.ui_app_icon) + LauncherIcon.current(this).label(), false, this::launcherIconSettings);
         int theme = themeIndex();
         action(tr(R.string.ui_theme) + ReaderTheme.name(theme), false, () -> chooseTheme(theme));
@@ -1515,6 +1636,7 @@ public final class MainActivity extends Activity {
 
     private void statistics() {
         screen(tr(R.string.ui_statistics), "");
+        settingsPage = "statistics";
         ListeningHistory.Snapshot stats = playback.listeningStatistics(recordKey("playback"));
         text(tr(R.string.ui_listening_on_this_device), 21, true);
         text(tr(R.string.ui_includes_listening_time_from_all_accounts), 14, false).setTextColor(MUTED);
@@ -1819,7 +1941,10 @@ public final class MainActivity extends Activity {
             try { books = client.allBooks(id); }
             catch (Exception error) {
                 handler.post(() -> {
-                    if (root == current && !isDestroyed()) message(tr(R.string.ui_could_not_load_the_list_from_the_server));
+                    if (root != current || isDestroyed()) return;
+                    String errorMessage = tr(R.string.ui_could_not_load_the_list_from_the_server);
+                    if (adapter.isEmpty()) message(errorMessage);
+                    else android.widget.Toast.makeText(MainActivity.this, errorMessage, android.widget.Toast.LENGTH_SHORT).show();
                 });
                 return;
             }
@@ -1836,7 +1961,9 @@ public final class MainActivity extends Activity {
                     }
                     if (!removed.contains(book.id)) more.add(book);
                 }
-                adapter.addAll(more);
+                if (adapter.isEmpty() && !more.isEmpty()) message("");
+                if (!more.isEmpty()) adapter.addAll(more);
+                if (returnableBookList != null && returnableBookList.getAdapter() == adapter) restoreBookListViewport();
                 if (!borrow && shelfTotals != null) {
                     shelfTotals.loadAdded(adapter, true);
                 }
@@ -1848,16 +1975,22 @@ public final class MainActivity extends Activity {
 
     private final class BookAdapter extends android.widget.ArrayAdapter<BookEntry> {
         private final boolean shelfMenu;
-        private final boolean stableDetails;
+        private final java.util.Map<String, Long> rowIds = new java.util.HashMap<>();
 
         BookAdapter(ArrayList<BookEntry> books, boolean shelfMenu) {
             super(MainActivity.this, android.R.layout.simple_list_item_1, books);
             this.shelfMenu = shelfMenu;
-            stableDetails = catalogBack != null;
+        }
+
+        @Override public boolean hasStableIds() { return true; }
+
+        @Override public long getItemId(int position) {
+            BookEntry book = getItem(position);
+            return rowIds.computeIfAbsent(book.id, ignored -> (long) rowIds.size());
         }
 
         @Override public View getView(int position, View reusable, android.view.ViewGroup parent) {
-            BookRow row = reusable instanceof BookRow ? (BookRow) reusable : new BookRow(null, stableDetails);
+            BookRow row = reusable instanceof BookRow ? (BookRow) reusable : new BookRow(null);
             BookEntry book = getItem(position);
             row.bind(book, BookFacts.UNKNOWN);
             if (shelfMenu) row.addShelfMenu(() -> shelfBookMenu(book, null), false);
@@ -1900,8 +2033,7 @@ public final class MainActivity extends Activity {
     }
 
     private JSONArray records(String type) {
-        try { return new JSONArray(preferences.getString(recordKey(type), "[]")); }
-        catch (org.json.JSONException error) { return new JSONArray(); }
+        return ((ReaderApplication) getApplication()).libraryStore().records(recordKey(type));
     }
 
     private JSONObject record(String type, String id) {
@@ -1914,14 +2046,8 @@ public final class MainActivity extends Activity {
     }
 
     private void updateRecord(String type, String id, JSONObject value) {
-        JSONArray previous = records(type);
-        JSONArray next = new JSONArray();
-        if (value != null) next.put(value);
-        for (int i = 0; i < previous.length() && next.length() < ("recent".equals(type) ? 30 : Integer.MAX_VALUE); i++) {
-            JSONObject item = previous.optJSONObject(i);
-            if (item != null && !id.equals(item.optString("id"))) next.put(item);
-        }
-        preferences.edit().putString(recordKey(type), next.toString()).apply();
+        ((ReaderApplication) getApplication()).libraryStore().update(recordKey(type), id, value,
+                "recent".equals(type) ? 30 : Integer.MAX_VALUE, null);
     }
 
     private JSONObject bookRecord() {
@@ -1966,6 +2092,8 @@ public final class MainActivity extends Activity {
         append(tabs, 6);
         TextView totalsLabel = text("", 13, false);
         totalsLabel.setTextColor(MUTED);
+        totalsLabel.setLines(2);
+        totalsLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);
         ShelfTotals totals = new ShelfTotals(totalsLabel, kind == 1);
         shelfTotals = totals;
         if (library != null || offlineShell) navigation();
@@ -2006,9 +2134,12 @@ public final class MainActivity extends Activity {
                 card.addView(downloadProgress, new LinearLayout.LayoutParams(-1, dp(12)));
                 downloadDetail = caption("", 13, MUTED);
                 downloadDetail.setPadding(0, dp(4), 0, 0);
+                downloadDetail.setLines(3);
+                downloadDetail.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 downloadDetail.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
                 card.addView(downloadDetail);
-                append(card, 10);
+                append(card, 4);
+                action(tr(R.string.pause_download), false, downloads::pause);
                 updateDownloadProgress();
             }
             List<DownloadQueue.Job> waiting = downloads.waiting(recordKey("downloads"));
@@ -2045,7 +2176,8 @@ public final class MainActivity extends Activity {
                             BookFacts local = new BookFacts(measured, files.bytes);
                             totals.put(entry.id, local);
                             totals.refresh();
-                            item.bind(entry, local);
+                            item.local = local;
+                            item.refreshDetails();
                             if (measured > 0) applyBookFacts(entry.id, key, local);
                         });
                     });
@@ -2243,12 +2375,13 @@ public final class MainActivity extends Activity {
         BookFacts cached = cachedFacts(id);
         long size = audio.get(0).file == null ? totalBytes(audio) : 0;
         rememberFacts(catalogKey(id), new BookFacts(cached.duration > 0 ? cached.duration : playback.trackDuration(), size));
-        playback.track = Math.min(audio.size() - 1, Math.max(0, preferences.getInt(playback.bookKey + "/track", 0)));
-        int position = Math.max(0, preferences.getInt(playback.bookKey + "/position", 0));
+        playback.track = Math.min(audio.size() - 1, Math.max(0, playback.savedTrack()));
+        int position = Math.max(0, playback.savedPosition());
         playerScreen();
         playback.source = library;
         playback.catalogKey = catalogKey(id);
-        boolean play = id.equals(resumeBookId) || preferences.getBoolean("auto_play", true);
+        boolean play = id.equals(resumeBookId) || (!id.equals(restorePlayerId) && preferences.getBoolean("auto_play", true));
+        restorePlayerId = null;
         resumeBookId = null;
         playback.prepare(position, play);
         requestNotificationPermission(false);
@@ -2302,8 +2435,13 @@ public final class MainActivity extends Activity {
     }
 
     private void queuedDownloadMenu(DownloadQueue.Job job) {
-        dialog().setTitle(job.title).setMessage(tr(R.string.ui_book_is_waiting_to_download))
+        dialog().setTitle(job.title).setMessage(tr(job.paused ? R.string.download_paused : R.string.ui_book_is_waiting_to_download))
                 .setNegativeButton(tr(R.string.ui_close), null)
+                .setNeutralButton(tr(R.string.retry_download), (popup, which) -> {
+                    downloads.retry(job);
+                    if (showingPlayer) refreshPlayerActions();
+                    else shelf(1);
+                })
                 .setPositiveButton(tr(R.string.ui_remove_from_queue), (popup, which) -> {
                     if (!downloads.remove(job)) {
                         message(tr(R.string.ui_this_book_has_already_started_downloading));
@@ -2317,13 +2455,18 @@ public final class MainActivity extends Activity {
 
     private void finishDownload(DownloadQueue.Job job, boolean success) {
         boolean currentShelf = job.shelf.equals(recordKey("downloads"));
-        String result = (success ? tr(R.string.ui_book_downloaded) : tr(R.string.ui_could_not_download_the_book)) + job.title;
+        String result = (success ? tr(R.string.ui_book_downloaded) : job.paused ? tr(R.string.download_paused) + " "
+                : tr(R.string.ui_could_not_download_the_book)) + job.title;
         if (showingPlayer) {
             refreshPlayerActions();
             if (currentShelf && job.id.equals(playback.activeId)) message(result);
         } else if (selectedTab == 1 && shelfTab == 1 && isRootScreen()) {
+            int position = ((ScrollView) root.getChildAt(0)).getScrollY();
             shelf(1);
-            if (currentShelf) message(result);
+            if (currentShelf) {
+                android.widget.Toast.makeText(this, result, android.widget.Toast.LENGTH_SHORT).show();
+            }
+            restoreCatalogScroll(position);
         }
     }
 
@@ -2412,7 +2555,10 @@ public final class MainActivity extends Activity {
                 + " · " + current.completedTracks + tr(R.string.ui_of) + current.tracks + tr(R.string.ui_tracks);
         long duration = cachedFacts(current.bookId).duration;
         if (duration > 0) detail += tr(R.string.ui_ook_duration) + spokenTime(duration);
-        if (!detail.contentEquals(downloadDetail.getText())) downloadDetail.setText(detail);
+        if (!detail.contentEquals(downloadDetail.getText())) {
+            downloadDetail.setText(detail);
+            downloadDetail.setContentDescription(detail);
+        }
     }
 
     private void openBook(String title, String id, boolean borrow) {
@@ -2435,25 +2581,7 @@ public final class MainActivity extends Activity {
         int bracket = title.lastIndexOf(" (");
         if (bracket > 0 && title.endsWith(")")) details[1] = title.substring(bracket + 2, title.length() - 1);
         request(tr(R.string.ui_loading_audio_tracks), () -> {
-            ArrayList<Track> audio = new ArrayList<>();
-            Document resources = client.resources(id, borrow);
-            PlaylistDurations playlist = resourceDuration(resources, null) == 0 ? client.playlist(resources) : null;
-            for (Element resource : Daisy.elements(resources, "resource")) {
-                String uri = resource.getAttribute("uri");
-                String mime = resourceMime(resource);
-                String localName = resource.getAttribute("localURI");
-                boolean lkf = mime.toLowerCase(Locale.ROOT).contains("lkf") || isLkfPath(localName) || isLkfPath(uri);
-                if (isAudioResource(resource)) {
-                    Track item = new Track(client.resource(uri), lkf);
-                    item.duration = resourceTrackDuration(resource, playlist);
-                    try { item.bytes = Long.parseLong(resource.getAttribute("size")); }
-                    catch (NumberFormatException ignored) { }
-                    item.name = android.net.Uri.decode(localName.substring(localName.lastIndexOf('/') + 1))
-                            .replaceFirst("(?i)\\.(lkf|mp3|m4a|ogg|aac|wav)$", "");
-                    audio.add(item);
-                }
-            }
-            if (audio.isEmpty()) throw new java.io.IOException(tr(R.string.ui_the_library_did_not_return_supported_audio_tracks));
+            ArrayList<Track> audio = loadTracks(client, id, borrow);
             if (details[0].isEmpty() || details[1].isEmpty()) try {
                 Document metadata = client.metadata(id);
                 if (details[0].isEmpty()) details[0] = Daisy.value(Daisy.first(metadata, "creator"));
@@ -2474,6 +2602,29 @@ public final class MainActivity extends Activity {
     private void openBook(BookEntry book, boolean borrow) {
         rememberFacts(catalogKey(book.id), book.facts);
         openBook(book.title, book.id, borrow);
+    }
+
+    static ArrayList<Track> loadTracks(Daisy client, String id, boolean borrow) throws Exception {
+        ArrayList<Track> audio = new ArrayList<>();
+        Document resources = client.resources(id, borrow);
+        PlaylistDurations playlist = resourceDuration(resources, null) == 0 ? client.playlist(resources) : null;
+        for (Element resource : Daisy.elements(resources, "resource")) {
+            String uri = resource.getAttribute("uri");
+            String mime = resourceMime(resource);
+            String localName = resource.getAttribute("localURI");
+            boolean lkf = mime.toLowerCase(Locale.ROOT).contains("lkf") || isLkfPath(localName) || isLkfPath(uri);
+            if (isAudioResource(resource)) {
+                Track item = new Track(client.resource(uri), lkf);
+                item.duration = resourceTrackDuration(resource, playlist);
+                try { item.bytes = Long.parseLong(resource.getAttribute("size")); }
+                catch (NumberFormatException ignored) { }
+                item.name = android.net.Uri.decode(localName.substring(localName.lastIndexOf('/') + 1))
+                        .replaceFirst("(?i)\\.(lkf|mp3|m4a|ogg|aac|wav)$", "");
+                audio.add(item);
+            }
+        }
+        if (audio.isEmpty()) throw new java.io.IOException(tr(R.string.ui_the_library_did_not_return_supported_audio_tracks));
+        return audio;
     }
 
     private static String resourceMime(Element resource) {
@@ -2535,6 +2686,12 @@ public final class MainActivity extends Activity {
         toolbar.addView(playerControl("‹", tr(R.string.ui_back), false, this::leavePlayer));
         View spacer = new View(this);
         toolbar.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1));
+        if (!playback.author.trim().isEmpty()) {
+            Button authorBooks = playerControl("♙", tr(R.string.author_books), false, this::openAuthorBooks);
+            authorBooks.setTooltipText(tr(R.string.author_books));
+            toolbar.addView(authorBooks);
+            toolbar.addView(new View(this), new LinearLayout.LayoutParams(dp(8), 0));
+        }
         saveBookButton = playerControl("+", tr(R.string.ui_add_book), false, this::toggleAdded);
         toolbar.addView(saveBookButton);
         toolbar.addView(new View(this), new LinearLayout.LayoutParams(dp(8), 1));
@@ -3008,7 +3165,7 @@ public final class MainActivity extends Activity {
         updateMiniPlayer(playing);
         if (!showingPlayer) return;
         int position = playback.prepared ? playback.player.getCurrentPosition()
-                : preferences.getInt(playback.bookKey + "/position", 0);
+                : playback.savedPosition();
         String fragment = tr(R.string.ui_track_2) + (playback.track + 1) + tr(R.string.ui_of) + playback.tracks.size() + tr(R.string.ui_select);
         if (!fragment.contentEquals(fragmentButton.getText())) fragmentButton.setText(fragment);
         int duration = playback.prepared ? Math.max(0, playback.player.getDuration()) : 0;
@@ -3102,6 +3259,7 @@ public final class MainActivity extends Activity {
                 }
                 networkWasAvailable = online;
             }
+            downloads.networkChanged(hasNetwork());
             updateDownloadProgress();
             updatePlayer();
             handler.postDelayed(this, 1000);
@@ -3185,6 +3343,118 @@ public final class MainActivity extends Activity {
         return true;
     }
 
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putString("account", recordKey("downloads"));
+        out.putInt("tab", selectedTab);
+        out.putInt("shelf", shelfTab);
+        out.putString("settings", settingsPage);
+        out.putString("search", currentSearch);
+        out.putString("query", libraryQuery == null ? libraryQueryText : libraryQuery.getText().toString());
+        out.putInt("scroll", root != null && root.getChildAt(0) instanceof ScrollView
+                ? ((ScrollView) root.getChildAt(0)).getScrollY() : 0);
+        if (returnableBookList != null && returnableBookList.getCount() > 0) {
+            out.putInt("row", returnableBookList.getFirstVisiblePosition());
+            View row = returnableBookList.getChildAt(0);
+            if (row != null) out.putInt("rowOffset", row.getTop() - returnableBookList.getPaddingTop());
+        }
+        if (showingPlayer && playback.activeId != null) {
+            out.putString("player", playback.activeId);
+            out.putString("playerTitle", playback.bookTitle);
+        }
+        ArrayList<Bundle> path = new ArrayList<>();
+        for (CatalogPage node = currentCatalog; node != null && path.size() < 32; node = node.parent) {
+            Bundle step = new Bundle();
+            step.putString("heading", node.heading);
+            step.putInt("scroll", node.parentScroll);
+            if (node.question != null) {
+                step.putString("type", node.question.getLocalName());
+                step.putString("question", node.question.getAttribute("id"));
+                if (node.choice != null) step.putString("choice", node.choice.getAttribute("id"));
+                else step.putString("answer", node.answer);
+            }
+            path.add(0, step);
+        }
+        if (!path.isEmpty() && path.get(0).getString("type") == null) out.putParcelableArrayList("catalog", path);
+    }
+
+    private boolean restoreConnectedScreen() {
+        Bundle state = restoreScreen;
+        restoreScreen = null;
+        if (state == null || !recordKey("downloads").equals(state.getString("account"))) return false;
+        libraryQueryText = state.getString("query", "");
+        restoreListRow = state.getInt("row", -1);
+        restoreListOffset = state.getInt("rowOffset");
+        int scroll = state.getInt("scroll");
+        if (state.getInt("tab") == 1) shelf(state.getInt("shelf"));
+        else if (state.getInt("tab") == 2) restoreSettings(state.getString("settings", ""));
+        else home();
+        restoreCatalogScroll(scroll);
+        if (state.getString("player", "").equals(playback.activeId) && playback.tracks != null) {
+            playerScreen();
+            restoreCatalogScroll(scroll);
+            return true;
+        }
+        String book = state.getString("player", "");
+        if (!book.isEmpty()) {
+            restorePlayerId = book;
+            openBook(state.getString("playerTitle", ""), book, false);
+            return true;
+        }
+        ArrayList<Bundle> path = state.getParcelableArrayList("catalog");
+        if (path != null && !path.isEmpty()) {
+            Daisy client = library;
+            request(tr(R.string.ui_loading_section), () -> replayCatalog(client, path),
+                    node -> showRestoredCatalog(node, scroll));
+        } else if (!state.getString("search", "").isEmpty()) {
+            search(state.getString("search"));
+        }
+        return true;
+    }
+
+    private void restoreSettings(String page) {
+        switch (page) {
+            case "accounts": accountsScreen(); break;
+            case "playback": playbackSettings(); break;
+            case "appearance": appearanceSettings(); break;
+            case "statistics": statistics(); break;
+            default: settings();
+        }
+    }
+
+    private CatalogPage replayCatalog(Daisy client, ArrayList<Bundle> path) throws Exception {
+        CatalogPage page = new CatalogPage(null, null, null, "", client);
+        page.heading = path.get(0).getString("heading", tr(R.string.ui_catalog));
+        for (int i = 1; i < path.size(); i++) {
+            Bundle step = path.get(i);
+            Element question = findCatalogId(page.serverDocument, step.getString("type"), step.getString("question"));
+            String choiceId = step.getString("choice");
+            Element choice = choiceId == null ? null : findCatalogId(question, "choice", choiceId);
+            page = new CatalogPage(page, question, choice, step.getString("answer", ""), client);
+            page.heading = step.getString("heading", tr(R.string.ui_catalog));
+            page.parentScroll = step.getInt("scroll");
+        }
+        return page;
+    }
+
+    private Element findCatalogId(org.w3c.dom.Node scope, String type, String id) throws java.io.IOException {
+        for (Element element : Daisy.elements(scope, type)) {
+            if (element.getAttribute("id").equals(id)) return element;
+        }
+        throw new java.io.IOException(tr(R.string.ui_could_not_load_the_list_from_the_server));
+    }
+
+    private void showRestoredCatalog(CatalogPage node, int scroll) {
+        showCatalog(node, node.heading, node.parent == null ? this::home
+                : () -> showRestoredCatalog(node.parent, node.parentScroll), scroll);
+    }
+
+    private void restoreBookListViewport() {
+        if (returnableBookList == null || returnableBookList.getCount() == 0 || restoreListRow < 0) return;
+        returnableBookList.setSelectionFromTop(Math.min(restoreListRow, returnableBookList.getCount() - 1), restoreListOffset);
+        restoreListRow = -1;
+    }
+
     @Override protected void onStart() {
         super.onStart();
         screenVisible = true;
@@ -3193,6 +3463,12 @@ public final class MainActivity extends Activity {
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        if (intent.getBooleanExtra("showDownloads", false)) {
+            generation++;
+            busy = false;
+            shelf(1);
+            intent.removeExtra("showDownloads");
+        }
         if (Intent.ACTION_MAIN.equals(intent.getAction())) playback.notifications.restoreVisibility();
         if (playback.notifications.shouldResume(intent)) resumeFromNotification();
         playback.refreshNotification();

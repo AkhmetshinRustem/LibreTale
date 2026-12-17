@@ -1,6 +1,6 @@
 package org.libretale.reader;
 
-import android.content.SharedPreferences;
+import java.util.HashMap;
 
 import java.time.Instant;
 import java.time.LocalDate;
@@ -22,28 +22,29 @@ final class ListeningHistory {
     private static final String SPEED_TIME = "listening/speed/time/";
     private static final String SPEED_WEIGHTED = "listening/speed/weighted/";
 
-    private final SharedPreferences preferences;
+    private final LibraryStore store;
 
-    ListeningHistory(SharedPreferences preferences) {
-        this.preferences = preferences;
+    ListeningHistory(LibraryStore store) {
+        this.store = store;
     }
 
     void add(String account, String book, String title, String author, String narrator,
              long millis, float speed, Instant end, ZoneId zone) {
         if (millis <= 0) return;
-        long total = preferences.getLong(TOTAL, Math.max(0, preferences.getInt("seconds_listened", 0)) * 1000L);
-        SharedPreferences.Editor edit = preferences.edit().putLong(TOTAL, total + millis);
+        long total = store.getLong(TOTAL, Math.max(0, store.getLong("seconds_listened", 0)) * 1000L);
+        Map<String, Object> update = new HashMap<>();
+        update.put(TOTAL, total + millis);
         String speedTime = SPEED_TIME + account;
         String speedWeighted = SPEED_WEIGHTED + account;
-        edit.putLong(speedTime, preferences.getLong(speedTime, 0) + millis);
+        update.put(speedTime, store.getLong(speedTime, 0) + millis);
         long weighted = Math.round(millis * (double) speed * 1000);
-        edit.putLong(speedWeighted, preferences.getLong(speedWeighted, 0) + weighted);
+        update.put(speedWeighted, store.getLong(speedWeighted, 0) + weighted);
         if (book != null && title != null) {
-            edit.putLong(BOOK + book, preferences.getLong(BOOK + book, 0) + millis);
-            edit.putString(TITLE + book, title);
-            edit.putString(ACCOUNT + book, account);
-            if (author != null && !author.trim().isEmpty()) edit.putString(AUTHOR + book, author.trim());
-            if (narrator != null && !narrator.trim().isEmpty()) edit.putString(NARRATOR + book, narrator.trim());
+            update.put(BOOK + book, store.getLong(BOOK + book, 0) + millis);
+            update.put(TITLE + book, title);
+            update.put(ACCOUNT + book, account);
+            if (author != null && !author.trim().isEmpty()) update.put(AUTHOR + book, author.trim());
+            if (narrator != null && !narrator.trim().isEmpty()) update.put(NARRATOR + book, narrator.trim());
         }
         Instant start = end.minusMillis(millis);
         while (start.isBefore(end)) {
@@ -52,16 +53,15 @@ final class ListeningHistory {
             Instant until = nextMidnight.isBefore(end) ? nextMidnight : end;
             long part = until.toEpochMilli() - start.toEpochMilli();
             String key = DAY + date;
-            edit.putLong(key, preferences.getLong(key, 0) + part);
+            update.put(key, store.getLong(key, 0) + part);
             start = until;
         }
-        edit.apply();
+        store.updateMetrics(update);
     }
 
     Snapshot snapshot(LocalDate today, String account) {
-        Map<String, ?> values = preferences.getAll();
-        long legacy = values.get("seconds_listened") instanceof Integer
-                ? Math.max(0, (Integer) values.get("seconds_listened")) * 1000L : 0;
+        Map<String, ?> values = store.metrics();
+        long legacy = Math.max(0, store.getLong("seconds_listened", 0)) * 1000L;
         long total = values.get(TOTAL) instanceof Long ? (Long) values.get(TOTAL) : legacy;
         TreeMap<LocalDate, Long> days = new TreeMap<>();
         ArrayList<RankedItem> books = new ArrayList<>();
@@ -84,8 +84,8 @@ final class ListeningHistory {
             }
         }
         sortRanking(books);
-        long speedTime = preferences.getLong(SPEED_TIME + account, 0);
-        long weighted = preferences.getLong(SPEED_WEIGHTED + account, 0);
+        long speedTime = store.getLong(SPEED_TIME + account, 0);
+        long weighted = store.getLong(SPEED_WEIGHTED + account, 0);
         double averageSpeed = speedTime > 0 ? weighted / (1000.0 * speedTime) : 0;
         return new Snapshot(today, total, days, books, ranking(authors), ranking(narrators), averageSpeed);
     }

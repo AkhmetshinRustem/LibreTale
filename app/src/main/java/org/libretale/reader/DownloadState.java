@@ -8,7 +8,8 @@ final class DownloadState {
     final String bookId;
     final String title;
     final long expectedBytes;
-    final int tracks;
+    volatile int tracks;
+    volatile long reusedBytes;
     final long startedAt = android.os.SystemClock.elapsedRealtime();
     volatile long written;
     volatile int completedTracks;
@@ -23,11 +24,11 @@ final class DownloadState {
 
     int percent() {
         return expectedBytes > 0 ? (int) Math.min(99, written * 100 / expectedBytes)
-                : (int) Math.min(99, completedTracks * 100L / tracks);
+                : (int) Math.min(99, completedTracks * 100L / Math.max(1, tracks));
     }
 
     double bytesPerSecond() {
-        return written * 1000.0 / Math.max(1000L, android.os.SystemClock.elapsedRealtime() - startedAt);
+        return Math.max(0L, written - reusedBytes) * 1000.0 / Math.max(1000L, android.os.SystemClock.elapsedRealtime() - startedAt);
     }
 
     OutputStream count(OutputStream file) {

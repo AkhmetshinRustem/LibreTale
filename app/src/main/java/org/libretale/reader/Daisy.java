@@ -57,10 +57,10 @@ final class Daisy {
         newBooks = methods.isEmpty() || methods.stream().anyMatch(method -> "OUT_OF_BAND".equals(value(method)));
         search = truth(value(first(service, "supportsSearch")));
         back = truth(value(first(service, "supportsServerSideBack")));
-        loginStep("setReadingSystemAttributes", "<d:readingSystemAttributes><d:manufacturer>Book Harbor</d:manufacturer>"
-                + "<d:model>Android</d:model><d:version>0.1</d:version><d:config>"
+        loginStep("setReadingSystemAttributes", "<d:readingSystemAttributes><d:manufacturer>LibreTale</d:manufacturer>"
+                + "<d:model>Android</d:model><d:version>" + BuildConfig.VERSION_NAME + "</d:version><d:config>"
                 + "<d:supportsMultipleSelections>false</d:supportsMultipleSelections>"
-                + "<d:preferredUILanguage>ru</d:preferredUILanguage>"
+                + "<d:preferredUILanguage>" + xml(AppLanguage.locale().getLanguage()) + "</d:preferredUILanguage>"
                 + "<d:supportedContentFormats><d:contentFormat>audio/mpeg</d:contentFormat></d:supportedContentFormats>"
                 + "<d:supportedContentProtectionFormats/><d:supportedMimeTypes><d:mimeType type='audio/mpeg'/></d:supportedMimeTypes>"
                 + "<d:supportedInputTypes><d:input type='TEXT_ALPHANUMERIC'/><d:input type='TEXT_NUMERIC'/></d:supportedInputTypes>"
@@ -150,6 +150,21 @@ final class Daisy {
         }
     }
 
+    static String listReference(Document document) {
+        Element reference = first(document, "contentListRef");
+        if (reference == null) return "";
+        String id = reference.getAttribute("id");
+        return id.isEmpty() ? value(reference).trim() : id;
+    }
+
+    static ArrayList<BookEntry> inlineBooks(Document document) {
+        ArrayList<BookEntry> books = new ArrayList<>();
+        for (Element item : elements(first(document, "contentList"), "contentItem")) {
+            if (!item.getAttribute("id").isEmpty()) books.add(BookEntry.from(item));
+        }
+        return books;
+    }
+
     List<BookEntry> allBooks(String id) throws Exception {
         List<BookEntry> books = new ArrayList<>();
         java.util.Set<String> ids = new java.util.HashSet<>();
@@ -177,7 +192,6 @@ final class Daisy {
     Document resources(String id, boolean borrow) throws Exception {
         String content = tag("contentID", id);
         if (borrow) {
-            call("getContentMetadata", content);
             if (!confirmed(call("issueContent", content), "issueContent")) {
                 throw new IOException(tr(R.string.ui_the_library_did_not_issue_the_book));
             }

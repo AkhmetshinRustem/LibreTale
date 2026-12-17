@@ -407,4 +407,13 @@
     <string name="catalog_structure_note">Структура каталога определяется текущей библиотекой</string>
     <string name="about_app">О программе</string>
     <string name="about_description">LibreTale — независимое приложение для прослушивания аудиокниг из библиотек DAISY Online Delivery на Android. В нём можно просматривать каталог, искать книги, продолжать с сохранённого места и загружать книги для прослушивания без интернета. Интерфейс поддерживает экранные дикторы, включая TalkBack.</string>
+    <string name="smart_rewind">Перематывать немного назад после долгой паузы</string>
+    <string name="retry_download">Повторить</string>
+    <string name="pause_download">Приостановить загрузку</string>
+    <string name="download_paused">Загрузка приостановлена</string>
+    <string name="downloads_channel">Загрузка книг</string>
+    <string name="author_books">Все книги автора</string>
+    <string name="author_books_title">Книги автора · %1$s</string>
+    <string name="author_books_online">Подключитесь к библиотеке, чтобы найти книги этого автора.</string>
+    <string name="author_books_unavailable">Библиотека не вернула список книг этого автора.</string>
 </resources>

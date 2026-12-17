@@ -8,7 +8,8 @@ LibreTale is an open-source Android audiobook player for readers who have an acc
 
 - **Your library’s catalog.** Browse the sections supplied by the server, search by title or author using text or voice, and return to the same position in a list after opening a book.
 - **Online and offline listening.** The player supports LKF audiobooks as well as standard Android audio. Download books for offline playback and resume from your saved position.
-- **Audiobook playback controls.** Adjust speed from 0.5× to 4×, jump between tracks, set a sleep timer and control background playback from the notification.
+- **Resumable downloads.** Pause a download or reopen the app to continue from the first unfinished track. Playback caches recent tracks and preloads the next one on unmetered connections.
+- **Audiobook playback controls.** Adjust speed from 0.5× to 4×, jump between tracks, enable smart rewind after a long pause, set a sleep timer and control background playback from the notification.
 - **Accessible, adjustable interface.** Buttons have text labels for TalkBack and Jieshuo. Choose from 40 themes, including 30 dark themes, and adjust text size, interface scale and contrast. The interface is available in English and Russian.
 
 ## Install

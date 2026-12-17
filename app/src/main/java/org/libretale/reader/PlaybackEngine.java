@@ -17,7 +17,8 @@ import android.os.Looper;
 
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
+import android.content.BroadcastReceiver;
+import android.content.IntentFilter;
 import java.net.URL;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -27,6 +28,7 @@ import java.util.function.Consumer;
 final class PlaybackEngine {
     private final Context context;
     private final SharedPreferences preferences;
+    private final LibraryStore store;
     final PlaybackNotifications notifications;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private Runnable changed;
@@ -53,7 +55,17 @@ final class PlaybackEngine {
         if (status != null) status.accept(text);
     }
 
-    private final ExecutorService audioWorker = Executors.newSingleThreadExecutor();
+    private final ExecutorService audioWorker = Executors.newFixedThreadPool(2);
+    private final AudioCache audioCache;
+    private java.util.concurrent.Future<?> prefetch;
+    private int initialPosition = -1;
+    private GrowingAudio growingAudio;
+    private boolean resumeAfterFocus;
+    private final BroadcastReceiver noisy = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) pausePlayback();
+        }
+    };
     String activeId;
     String author = "";
     String narrator = "";
@@ -105,8 +117,13 @@ final class PlaybackEngine {
     PlaybackEngine(ReaderApplication context) {
         this.context = context;
         preferences = context.getSharedPreferences("reader", Context.MODE_PRIVATE);
+        audioCache = new AudioCache(context.getCacheDir());
+        IntentFilter noisyFilter = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+        if (android.os.Build.VERSION.SDK_INT >= 33) context.registerReceiver(noisy, noisyFilter, Context.RECEIVER_NOT_EXPORTED);
+        else context.registerReceiver(noisy, noisyFilter);
         notifications = new PlaybackNotifications(context, preferences);
-        history = new ListeningHistory(preferences);
+        store = context.libraryStore();
+        history = new ListeningHistory(store);
         File[] stale = context.getCacheDir().listFiles((directory, name) ->
                 name.startsWith("audio-") && name.endsWith(".tmp"));
         if (stale != null) for (File file : stale) file.delete();
@@ -119,11 +136,27 @@ final class PlaybackEngine {
                             || mode == AudioManager.MODE_IN_COMMUNICATION;
                     if (change == AudioManager.AUDIOFOCUS_LOSS
                             || (call && change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
-                            && preferences.getBoolean("pause_on_call", true))) pausePlayback();
+                            && preferences.getBoolean("pause_on_call", true))) {
+                        pausePlayback();
+                    } else if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT && !call && prepared && player.isPlaying()) {
+                        recordListening(true);
+                        player.pause();
+                        savePosition();
+                        resumeAfterFocus = true;
+                        updatePlayer();
+                    } else if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK && prepared) {
+                        player.setVolume(0.25f, 0.25f);
+                    } else if (change == AudioManager.AUDIOFOCUS_GAIN && prepared) {
+                        player.setVolume(1f, 1f);
+                        if (resumeAfterFocus) {
+                            resumeAfterFocus = false;
+                            startPlayback();
+                        }
+                    }
                 }, handler).build();
         mediaSession = new MediaSession(context, context.getString(R.string.app_name));
         mediaSession.setCallback(new MediaSession.Callback() {
-            @Override public void onPlay() { if (prepared && !player.isPlaying()) startPlayback(); }
+            @Override public void onPlay() { if (player == null && tracks != null) togglePlayback(); else if (prepared && !player.isPlaying()) startPlayback(); }
             @Override public void onPause() { pausePlayback(); }
             @Override public void onSeekTo(long position) { seek((int) Math.min(Integer.MAX_VALUE, position)); }
             @Override public void onRewind() { skip(-preferences.getInt("jump_back", 15) * 1000); }
@@ -153,26 +186,21 @@ final class PlaybackEngine {
             prepareStream(next, () -> next.setDataSource(selected.file.getAbsolutePath()), start, play);
             return;
         }
+        String account = listeningAccount;
+        StreamingLoad stream = new StreamingLoad(next, start, play);
         audioLoad = audioWorker.submit(() -> {
             try {
-                File file = File.createTempFile("audio-", ".tmp", context.getCacheDir());
-                boolean queued = false;
+                File file;
                 try {
-                    try (FileOutputStream output = new FileOutputStream(file)) {
-                        client.saveAudio(selected.url, selected.lkf, output);
-                    }
-                    queued = handler.post(() -> {
-                        try (FileInputStream input = new FileInputStream(file)) {
-                            if (player == next) prepareStream(next, () -> next.setDataSource(input.getFD()), start, play);
-                        } catch (java.io.IOException error) {
-                            if (player == next) playbackError(tr(R.string.ui_could_not_open_the_prepared_track));
-                        } finally {
-                            file.delete();
-                        }
+                    file = audioCache.load(client, selected, account, growing -> {
+                        if (!handler.post(() -> stream.open(growing))) closeGrowing(growing);
                     });
-                } finally {
-                    if (!queued) file.delete();
+                } catch (java.net.SocketTimeoutException timeout) {
+                    if (Thread.currentThread().isInterrupted()) return;
+                    file = audioCache.load(client, selected, account);
                 }
+                File cached = file;
+                handler.post(() -> stream.completed(cached));
             } catch (Exception error) {
                 handler.post(() -> {
                     if (player != next) return;
@@ -187,22 +215,97 @@ final class PlaybackEngine {
         updatePlayer();
     }
 
+    private static void closeGrowing(GrowingAudio source) {
+        if (source == null) return;
+        try { source.close(); }
+        catch (java.io.IOException ignored) { }
+    }
+
+    private final class StreamingLoad {
+        private final MediaPlayer target;
+        private final int start;
+        private boolean play;
+        private int fallbackPosition;
+        private File complete;
+        private boolean opened;
+        private boolean rejected;
+
+        StreamingLoad(MediaPlayer target, int start, boolean play) {
+            this.target = target;
+            this.start = start;
+            this.play = play;
+            fallbackPosition = start;
+        }
+
+        void open(GrowingAudio source) {
+            if (player != target) {
+                closeGrowing(source);
+                return;
+            }
+            growingAudio = source;
+            opened = true;
+            prepareStream(target, () -> target.setDataSource(source), start, play, this::fallback);
+        }
+
+        void completed(File file) {
+            if (player != target) return;
+            complete = file;
+            if (!opened || rejected) openComplete();
+        }
+
+        void fallback() {
+            if (player != target || rejected) return;
+            if (prepared) {
+                try {
+                    fallbackPosition = Math.max(fallbackPosition, target.getCurrentPosition());
+                    play = listeningSince >= 0;
+                } catch (IllegalStateException ignored) { }
+            }
+            rejected = true;
+            recordListening(true);
+            prepared = false;
+            closeGrowing(growingAudio);
+            growingAudio = null;
+            target.reset();
+            if (complete != null) openComplete();
+            else updatePlayer();
+        }
+
+        private void openComplete() {
+            prepareStream(target, () -> {
+                try (FileInputStream input = new FileInputStream(complete)) {
+                    target.setDataSource(input.getFD());
+                }
+            }, fallbackPosition, play);
+        }
+    }
+
     private interface AudioSource { void set() throws Exception; }
 
     private void prepareStream(MediaPlayer next, AudioSource source, int start, boolean play) {
+        prepareStream(next, source, start, play, null);
+    }
+
+    private void prepareStream(MediaPlayer next, AudioSource source, int start, boolean play, Runnable fallback) {
         try {
             next.setAudioAttributes(speechAttributes());
             source.set();
             next.setOnPreparedListener(ready -> {
                 if (player != ready) return;
                 prepared = true;
-                tracks.get(track).duration = Math.max(0, ready.getDuration());
+                int duration = ready.getDuration();
+                if (duration > 0 && (growingAudio == null || tracks.get(track).duration <= 0)) {
+                    tracks.get(track).duration = duration;
+                }
                 long totalDuration = trackDuration();
                 String durationKey = catalogKey + "/duration";
                 if (totalDuration > 0 && preferences.getLong(durationKey, 0) == 0) {
                     preferences.edit().putLong(durationKey, totalDuration).apply();
                 }
-                if (start > 0 && start < ready.getDuration() - 750) ready.seekTo(start);
+                initialPosition = start > 0
+                        ? (growingAudio == null && duration > 0 ? Math.min(start, duration - 1) : start)
+                        : -1;
+                if (!play && initialPosition >= 0) ready.seekTo(initialPosition);
                 message("");
                 mediaSession.setMetadata(new MediaMetadata.Builder()
                         .putString(MediaMetadata.METADATA_KEY_TITLE, bookTitle)
@@ -224,6 +327,7 @@ final class PlaybackEngine {
             });
             next.setOnErrorListener((failed, what, extra) -> {
                 if (player == failed) {
+                    if (fallback != null) { fallback.run(); return true; }
                     playbackError(extra == MediaPlayer.MEDIA_ERROR_UNSUPPORTED || extra == MediaPlayer.MEDIA_ERROR_MALFORMED
                             ? tr(R.string.ui_android_could_not_recognize_the_audio_in_this)
                             : tr(R.string.ui_the_audio_stream_was_interrupted_or_unavailable_player) + extra + ".");
@@ -232,7 +336,8 @@ final class PlaybackEngine {
             });
             next.prepareAsync();
         } catch (Exception error) {
-            playbackError(tr(R.string.ui_android_could_not_open_the_downloaded_track));
+            if (fallback != null) fallback.run();
+            else playbackError(tr(R.string.ui_android_could_not_open_the_downloaded_track));
         }
         updatePlayer();
     }
@@ -248,7 +353,7 @@ final class PlaybackEngine {
         if (now - lastTransportTap < 450) return;
         lastTransportTap = now;
         if (player == null) {
-            prepare(preferences.getInt(bookKey + "/position", 0), true);
+            prepare(savedPosition(), true);
         } else if (prepared) {
             if (player.isPlaying()) pausePlayback();
             else startPlayback();
@@ -267,10 +372,44 @@ final class PlaybackEngine {
             stopPlaybackNotification();
             return;
         }
+        int position = initialPosition >= 0 ? initialPosition : player.getCurrentPosition();
+        initialPosition = -1;
+        long pausedAt = store.getLong(bookKey + "/pausedAt", 0);
+        int rewind = preferences.getBoolean("smart_rewind", true)
+                ? smartRewindMillis(pausedAt, System.currentTimeMillis()) : 0;
+        if (position > 0 && (rewind > 0 || player.getCurrentPosition() != position)) {
+            player.seekTo(Math.max(0, position - rewind));
+        }
+        setPauseTime(0);
         player.start();
+        prefetchNext();
         listeningSince = android.os.SystemClock.elapsedRealtime();
         applySpeed();
         updatePlayer();
+    }
+
+    static int smartRewindMillis(long pausedAt, long now) {
+        if (pausedAt <= 0 || now <= pausedAt) return 0;
+        long elapsed = now - pausedAt;
+        if (elapsed < 60_000) return 0;
+        if (elapsed < 600_000) return 5_000;
+        if (elapsed < 3_600_000) return 10_000;
+        return elapsed < 86_400_000 ? 20_000 : 30_000;
+    }
+
+    private void prefetchNext() {
+        if (!preferences.getBoolean("auto_next", true) || source == null
+                || track + 1 >= tracks.size() || tracks.get(track + 1).url == null
+                || (prefetch != null && !prefetch.isDone())) return;
+        android.net.ConnectivityManager network = context.getSystemService(android.net.ConnectivityManager.class);
+        if (network == null || network.isActiveNetworkMetered()) return;
+        Track next = tracks.get(track + 1);
+        Daisy client = source;
+        String account = listeningAccount;
+        prefetch = audioWorker.submit(() -> {
+            try { audioCache.load(client, next, account); }
+            catch (Exception ignored) { }
+        });
     }
 
     void applySpeed() {
@@ -284,11 +423,13 @@ final class PlaybackEngine {
     }
 
     void pausePlayback() {
+        resumeAfterFocus = false;
         recordListening(true);
         if (!prepared && player != null) release();
         if (prepared && player.isPlaying()) {
             player.pause();
             savePosition();
+            setPauseTime(System.currentTimeMillis());
         }
         audioManager.abandonAudioFocusRequest(audioFocus);
         stopPlaybackNotification();
@@ -306,7 +447,7 @@ final class PlaybackEngine {
         }
         savePosition();
         track = index;
-        preferences.edit().putInt(bookKey + "/track", track).putInt(bookKey + "/position", 0).apply();
+        writePosition(0, 0);
         prepare(0, play);
     }
 
@@ -318,6 +459,8 @@ final class PlaybackEngine {
         if (!prepared) return;
         int duration = player.getDuration();
         if (duration <= 0) return;
+        initialPosition = -1;
+        setPauseTime(0);
         player.seekTo(Math.min(Math.max(position, 0), duration));
         updatePlayer();
     }
@@ -347,9 +490,25 @@ final class PlaybackEngine {
         return total;
     }
 
+    int savedTrack() { return (int) store.getLong(bookKey + "/track", 0); }
+    int savedPosition() { return (int) store.getLong(bookKey + "/position", 0); }
+
+    private void setPauseTime(long millis) {
+        store.updateMetrics(java.util.Collections.singletonMap(bookKey + "/pausedAt", millis));
+    }
+
+    private void writePosition(int position, long millis) {
+        java.util.Map<String, Object> values = new java.util.HashMap<>();
+        values.put(bookKey + "/track", track);
+        values.put(bookKey + "/position", position);
+        values.put(bookKey + "/pausedAt", millis);
+        store.updateMetrics(values);
+    }
+
     void savePosition() {
         if (prepared && bookKey != null) {
-            preferences.edit().putInt(bookKey + "/track", track).putInt(bookKey + "/position", player.getCurrentPosition()).apply();
+            writePosition(initialPosition >= 0 ? initialPosition : player.getCurrentPosition(),
+                    player.isPlaying() ? System.currentTimeMillis() : store.getLong(bookKey + "/pausedAt", 0));
         }
     }
 
@@ -359,6 +518,10 @@ final class PlaybackEngine {
 
     private void release(boolean keepForeground) {
         recordListening(true);
+        initialPosition = -1;
+        resumeAfterFocus = false;
+        if (prefetch != null) prefetch.cancel(true);
+        prefetch = null;
         playWhenForeground = false;
         if (audioLoad != null) {
             audioLoad.cancel(true);
@@ -370,6 +533,8 @@ final class PlaybackEngine {
             mediaSession.setActive(false);
         }
         prepared = false;
+        closeGrowing(growingAudio);
+        growingAudio = null;
         if (player != null) {
             player.release();
             player = null;
