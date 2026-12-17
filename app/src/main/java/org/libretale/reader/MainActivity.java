@@ -735,7 +735,7 @@ public final class MainActivity extends Activity {
         catalog.setCompoundDrawablesRelative(tintedIcon(R.drawable.ic_shelf_library, TEAL, 20),
                 null, catalog.getCompoundDrawablesRelative()[2], null);
         if (library.canBrowse() || library.isLogos()) append(catalog, 12);
-        text(tr(R.string.ui_keep_listening), 19, true);
+        text(tr(R.string.ui_recently_opened), 19, true);
         JSONArray recent = records("recent");
         if (recent.length() == 0) text(tr(R.string.ui_recently_opened_books_appear_here), 14, false);
         for (int i = 0; i < Math.min(3, recent.length()); i++) {

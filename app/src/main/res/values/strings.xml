@@ -49,7 +49,7 @@
     <string name="ui_connect_to_the_internet_to_open_the_catalog">Connect to the internet to open the catalog.</string>
     <string name="ui_retry_connection">Retry connection</string>
     <string name="ui_open_downloaded_books">Open downloaded books</string>
-    <string name="ui_keep_listening">Keep listening</string>
+    <string name="ui_recently_opened">Recently opened</string>
     <string name="ui_recently_opened_books_appear_here">Recently opened books appear here.</string>
     <string name="ui_catalog">Catalog</string>
     <string name="ui_alphabetical_list">Alphabetical list</string>

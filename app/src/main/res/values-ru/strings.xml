@@ -48,7 +48,7 @@
     <string name="ui_connect_to_the_internet_to_open_the_catalog">Подключитесь к интернету, чтобы открыть каталог.</string>
     <string name="ui_retry_connection">Повторить подключение</string>
     <string name="ui_open_downloaded_books">Открыть загруженные книги</string>
-    <string name="ui_keep_listening">Сейчас слушаю</string>
+    <string name="ui_recently_opened">Недавно открытые</string>
     <string name="ui_recently_opened_books_appear_here">Здесь появятся последние открытые книги.</string>
     <string name="ui_catalog">Каталог</string>
     <string name="ui_alphabetical_list">Алфавитный список</string>
