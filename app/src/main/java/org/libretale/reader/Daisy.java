@@ -22,6 +22,17 @@ import java.util.Map;
 import javax.xml.parsers.DocumentBuilderFactory;
 
 final class Daisy {
+    static final class RequestFailure extends IOException {
+        final int messageResource;
+        final boolean retryable;
+
+        RequestFailure(int messageResource, boolean retryable) {
+            super(tr(messageResource));
+            this.messageResource = messageResource;
+            this.retryable = retryable;
+        }
+    }
+
     private static final String NS = "http://www.daisy.org/ns/daisy-online/";
     private final URL endpoint;
     private final CookieManager cookies = new CookieManager();
@@ -47,44 +58,24 @@ final class Daisy {
     }
 
     void login(String name, String password) throws Exception {
-        Document response = loginStep("logOn", tag("username", name) + tag("password", password), tr(R.string.ui_sign_in_2));
+        Document response = call("logOn", tag("username", name) + tag("password", password));
         if (!confirmed(response, "logOn")) {
             throw new IOException(tr(R.string.ui_the_server_rejected_the_sign_in_check_your));
         }
-        Document service = loginStep("getServiceAttributes", "", tr(R.string.ui_getting_library_information));
+        Document service = call("getServiceAttributes", "");
         List<Element> methods = elements(first(service, "supportedContentSelectionMethods"), "method");
         browse = methods.isEmpty() || methods.stream().anyMatch(method -> "BROWSE".equals(value(method)));
         newBooks = methods.isEmpty() || methods.stream().anyMatch(method -> "OUT_OF_BAND".equals(value(method)));
         search = truth(value(first(service, "supportsSearch")));
         back = truth(value(first(service, "supportsServerSideBack")));
-        loginStep("setReadingSystemAttributes", "<d:readingSystemAttributes><d:manufacturer>LibreTale</d:manufacturer>"
+        call("setReadingSystemAttributes", "<d:readingSystemAttributes><d:manufacturer>LibreTale</d:manufacturer>"
                 + "<d:model>Android</d:model><d:version>" + BuildConfig.VERSION_NAME + "</d:version><d:config>"
                 + "<d:supportsMultipleSelections>false</d:supportsMultipleSelections>"
                 + "<d:preferredUILanguage>" + xml(AppLanguage.locale().getLanguage()) + "</d:preferredUILanguage>"
                 + "<d:supportedContentFormats><d:contentFormat>audio/mpeg</d:contentFormat></d:supportedContentFormats>"
                 + "<d:supportedContentProtectionFormats/><d:supportedMimeTypes><d:mimeType type='audio/mpeg'/></d:supportedMimeTypes>"
                 + "<d:supportedInputTypes><d:input type='TEXT_ALPHANUMERIC'/><d:input type='TEXT_NUMERIC'/></d:supportedInputTypes>"
-                + "<d:requiresAudioLabels>false</d:requiresAudioLabels></d:config></d:readingSystemAttributes>",
-                tr(R.string.ui_setting_up_the_session));
-    }
-
-    private Document loginStep(String operation, String body, String stage) throws IOException {
-        try {
-            return call(operation, body);
-        } catch (java.net.UnknownHostException error) {
-            throw new IOException(stage + tr(R.string.ui_server_address_not_found));
-        } catch (java.net.SocketTimeoutException error) {
-            throw new IOException(stage + tr(R.string.ui_the_server_did_not_respond_in_time));
-        } catch (javax.net.ssl.SSLException error) {
-            throw new IOException(stage + tr(R.string.ui_android_could_not_establish_a_secure_connection));
-        } catch (org.xml.sax.SAXException error) {
-            throw new IOException(stage + tr(R.string.ui_the_server_returned_an_unexpected_soap_response));
-        } catch (IOException error) {
-            String reason = error.getClass() == IOException.class ? error.getMessage() : tr(R.string.ui_the_server_connection_was_interrupted);
-            throw new IOException(stage + " — " + reason);
-        } catch (Exception error) {
-            throw new IOException(stage + tr(R.string.ui_the_response_could_not_be_processed));
-        }
+                + "<d:requiresAudioLabels>false</d:requiresAudioLabels></d:config></d:readingSystemAttributes>");
     }
 
     boolean canBrowse() { return browse; }
@@ -374,9 +365,11 @@ final class Daisy {
             try (OutputStream output = connection.getOutputStream()) { output.write(body); }
             int status = connection.getResponseCode();
             cookies.put(endpoint.toURI(), connection.getHeaderFields());
-            if (status >= 300 && status < 400) throw new IOException(tr(R.string.ui_the_server_redirected_the_request_enter_the_final));
+            if (status >= 300 && status < 400) {
+                throw new RequestFailure(R.string.ui_the_server_redirected_the_request_enter_the_final, false);
+            }
             try (InputStream input = status >= 400 ? connection.getErrorStream() : connection.getInputStream()) {
-                if (input == null) throw new IOException(tr(R.string.ui_the_library_returned_http) + status + ".");
+                if (input == null) throw responseFailure(operation, status);
                 DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
                 factory.setNamespaceAware(true);
                 javax.xml.parsers.DocumentBuilder builder = factory.newDocumentBuilder();
@@ -385,24 +378,66 @@ final class Daisy {
                 byte[] buffer = new byte[8192];
                 int count;
                 while ((count = input.read(buffer)) != -1) {
-                    if (data.size() + count > 4 * 1024 * 1024) throw new IOException(tr(R.string.ui_the_library_response_is_too_large));
+                    if (data.size() + count > 4 * 1024 * 1024) {
+                        throw new RequestFailure(R.string.ui_the_library_response_is_too_large, false);
+                    }
                     data.write(buffer, 0, count);
                 }
                 byte[] payload = data.toByteArray();
                 String xml = new String(payload, StandardCharsets.UTF_8);
-                if (xml.indexOf('\0') >= 0 || xml.contains("<!DOCTYPE")) throw new IOException(tr(R.string.ui_unsupported_xml_format));
-                Document document = builder.parse(new InputSource(new StringReader(xml)));
+                if (xml.indexOf('\0') >= 0 || xml.contains("<!DOCTYPE")) throw responseFailure(operation, status);
+                Document document;
+                try {
+                    document = builder.parse(new InputSource(new StringReader(xml)));
+                } catch (org.xml.sax.SAXException error) {
+                    throw responseFailure(operation, status);
+                }
                 Element fault = first(document, "Fault");
                 if (fault != null || status >= 400) {
-                    if (first(document, "noActiveSession") != null) throw new IOException(tr(R.string.ui_the_session_expired_sign_in_again));
-                    throw new IOException(tr(R.string.ui_the_library_rejected_the_request) + operation + "».");
+                    String faultCode = faultCode(first(fault, "faultcode"));
+                    String faultSubcode = faultCode(first(first(fault, "Subcode"), "Value"));
+                    if (!"logOn".equals(operation) && (first(document, "noActiveSession") != null
+                            || "noActiveSession".equals(faultCode) || "noActiveSession".equals(faultSubcode))) {
+                        throw new RequestFailure(R.string.ui_the_session_expired_sign_in_again, false);
+                    }
+                    if (fault != null && (status < 400 || (status == 500 && "Client".equals(faultCode)))) {
+                        throw new RequestFailure(R.string.library_request_rejected, false);
+                    }
+                    throw responseFailure(operation, status);
                 }
-                if (first(document, operation + "Response") == null) throw new IOException(tr(R.string.ui_the_library_returned_an_unexpected_response));
+                if (first(document, operation + "Response") == null) {
+                    throw new RequestFailure(R.string.ui_the_library_returned_an_unexpected_response, false);
+                }
                 return document;
             }
+        } catch (RequestFailure | java.net.SocketTimeoutException | java.net.UnknownHostException
+                 | javax.net.ssl.SSLException error) {
+            throw error;
+        } catch (IOException error) {
+            throw new RequestFailure(R.string.library_connection_interrupted, true);
         } finally {
             connection.disconnect();
         }
+    }
+
+    private static String faultCode(Element node) {
+        String value = value(node).trim();
+        return value.substring(value.lastIndexOf(':') + 1);
+    }
+
+    private static RequestFailure responseFailure(String operation, int status) {
+        if (status == 401) {
+            return new RequestFailure("logOn".equals(operation)
+                    ? R.string.ui_the_server_rejected_the_sign_in_check_your
+                    : R.string.ui_the_session_expired_sign_in_again, false);
+        }
+        if (status == 403) return new RequestFailure(R.string.library_access_denied, false);
+        if (status == 404) return new RequestFailure(R.string.library_resource_missing, false);
+        if (status == 408) return new RequestFailure(R.string.ui_the_library_did_not_respond_in_time, true);
+        if (status == 429) return new RequestFailure(R.string.library_too_many_requests, true);
+        if (status >= 500) return new RequestFailure(R.string.library_server_error, true);
+        return new RequestFailure(status >= 400 ? R.string.library_request_rejected
+                : R.string.ui_the_library_returned_an_unexpected_response, false);
     }
 
     static List<Element> elements(Node node, String name) {

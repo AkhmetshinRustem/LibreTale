@@ -113,11 +113,12 @@ public final class MainActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private LinearLayout page;
     private TextView status;
+    private Button statusAction;
     private SharedPreferences preferences;
     private Daisy library;
     private SeekBar scrubber;
-    private TextView timing;
-    private TextView bookTiming;
+    private TimingCard trackTiming;
+    private TimingCard bookTiming;
     private Button playButton;
     private boolean busy;
     private boolean seeking;
@@ -243,6 +244,7 @@ public final class MainActivity extends Activity {
         }
         if (!subtitle.isEmpty()) text(subtitle, 16, false).setTextColor(MUTED);
         status = text("", 17, false);
+        statusAction = null;
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         status.setVisibility(View.GONE);
     }
@@ -530,8 +532,47 @@ public final class MainActivity extends Activity {
     }
 
     private void message(String value) {
+        if (statusAction != null) {
+            page.removeView(statusAction);
+            statusAction = null;
+        }
         status.setVisibility(value.isEmpty() ? View.GONE : View.VISIBLE);
         status.setText(value);
+    }
+
+    private void libraryFailure(Exception error, Runnable retry) {
+        int label = R.string.ui_retry;
+        String detail;
+        if (error == null || !hasNetwork()) {
+            detail = tr(R.string.ui_no_internet_connection_you_can_listen_to_downloaded);
+        } else if (error instanceof Daisy.RequestFailure) {
+            Daisy.RequestFailure failure = (Daisy.RequestFailure) error;
+            detail = tr(failure.messageResource);
+            if (failure.messageResource == R.string.ui_the_session_expired_sign_in_again) {
+                label = R.string.ui_sign_in;
+                retry = this::loginScreen;
+            } else if (!failure.retryable) {
+                retry = null;
+            }
+        } else if (error instanceof java.net.SocketTimeoutException) {
+            detail = tr(R.string.ui_the_library_did_not_respond_in_time);
+        } else if (error instanceof java.net.UnknownHostException) {
+            detail = tr(R.string.ui_the_library_address_could_not_be_found);
+        } else if (error instanceof javax.net.ssl.SSLException) {
+            detail = tr(R.string.ui_secure_connection_error);
+            retry = null;
+        } else {
+            detail = error.getClass() == java.io.IOException.class ? error.getMessage() : null;
+            if (detail == null || detail.isEmpty()) detail = tr(R.string.ui_could_not_load_data_check_the_address_and);
+            retry = null;
+        }
+        message(detail);
+        if (retry != null) {
+            statusAction = button(tr(label), false, retry);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+            params.bottomMargin = dp(3);
+            page.addView(statusAction, page.indexOfChild(status) + 1, params);
+        }
     }
 
     private void accountsScreen() {
@@ -584,24 +625,28 @@ public final class MainActivity extends Activity {
             passwordField.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         }
         EditText password = passwordField;
-        Button signIn = action(adding ? tr(R.string.ui_add_and_sign_in) : tr(R.string.ui_sign_in), true, () -> {
-            String server = address.getText().toString().trim();
-            String username = name.getText().toString().trim();
-            String secret = password.getText().toString();
-            if (server.isEmpty() || username.isEmpty() || secret.isEmpty()) {
-                message(tr(R.string.ui_enter_the_address_username_and_password));
-                return;
-            }
-            ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
-                    .hideSoftInputFromWindow(password.getWindowToken(), 0);
-            connect(server, username, secret, true);
-        });
+        Button signIn = action(adding ? tr(R.string.ui_add_and_sign_in) : tr(R.string.ui_sign_in), true,
+                () -> submitLogin(address, name, password));
         signIn.setGravity(Gravity.CENTER);
         if (adding || !savedLogin.accounts().isEmpty() || offlineShell) {
             action(tr(R.string.ui_back_to_accounts), false, this::accountsScreen);
         } else {
             languageAction(this::loginScreen);
         }
+    }
+
+    private void submitLogin(EditText address, EditText name, EditText password) {
+        if (busy) return;
+        String server = address.getText().toString().trim();
+        String username = name.getText().toString().trim();
+        String secret = password.getText().toString();
+        if (server.isEmpty() || username.isEmpty() || secret.isEmpty()) {
+            message(tr(R.string.ui_enter_the_address_username_and_password));
+            return;
+        }
+        ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+                .hideSoftInputFromWindow(password.getWindowToken(), 0);
+        connect(server, username, secret, true, null, () -> submitLogin(address, name, password));
     }
 
     private void switchAccount(SavedLogin.Account account) {
@@ -633,6 +678,11 @@ public final class MainActivity extends Activity {
     }
 
     private void connect(String server, String username, String secret, boolean save, SavedLogin.Account account) {
+        connect(server, username, secret, save, account, null);
+    }
+
+    private void connect(String server, String username, String secret, boolean save, SavedLogin.Account account,
+                         Runnable retry) {
         boolean switching = !server.equals(preferences.getString("address", ""))
                 || !username.equals(preferences.getString("name", ""));
         request(tr(R.string.ui_connecting_to_the_library), () -> {
@@ -663,7 +713,7 @@ public final class MainActivity extends Activity {
                 getIntent().removeExtra("showDownloads");
                 shelf(1);
             } else if (!showingPlayer && !restoreConnectedScreen()) home();
-        });
+        }, retry);
     }
 
     private void home() {
@@ -1314,7 +1364,11 @@ public final class MainActivity extends Activity {
                 try {
                     Document metadata = client.metadata(id);
                     if (Daisy.first(metadata, "contentMetadata") != null || Daisy.first(metadata, "metadata") != null) return id;
-                } catch (java.net.SocketTimeoutException error) {
+                } catch (Daisy.RequestFailure error) {
+                    if (error.messageResource != R.string.library_resource_missing
+                            && error.messageResource != R.string.library_request_rejected) throw error;
+                } catch (java.net.SocketTimeoutException | java.net.UnknownHostException
+                         | javax.net.ssl.SSLException error) {
                     throw error;
                 } catch (java.io.IOException ignored) { }
             }
@@ -1899,7 +1953,6 @@ public final class MainActivity extends Activity {
     private android.widget.ListView showBookList(String id, boolean borrow, ArrayList<BookEntry> initial) {
         android.widget.ListView list = mountBookList(borrow, initial);
         BookAdapter adapter = (BookAdapter) list.getAdapter();
-        if (initial.isEmpty()) message(tr(R.string.ui_loading_book_list));
         loadBookList(id, borrow, adapter);
         return list;
     }
@@ -1936,20 +1989,25 @@ public final class MainActivity extends Activity {
     private void loadBookList(String id, boolean borrow, BookAdapter adapter) {
         Daisy client = library;
         LinearLayout current = root;
+        Runnable retry = () -> loadBookList(id, borrow, adapter);
+        if (!hasNetwork()) {
+            libraryFailure(null, retry);
+            return;
+        }
+        if (adapter.isEmpty()) message(tr(R.string.ui_loading_book_list));
+        else message("");
         visibleBookList = (borrow ? worker : shelfWorker).submit(() -> {
             List<BookEntry> books;
             try { books = client.allBooks(id); }
             catch (Exception error) {
                 handler.post(() -> {
-                    if (root != current || isDestroyed()) return;
-                    String errorMessage = tr(R.string.ui_could_not_load_the_list_from_the_server);
-                    if (adapter.isEmpty()) message(errorMessage);
-                    else android.widget.Toast.makeText(MainActivity.this, errorMessage, android.widget.Toast.LENGTH_SHORT).show();
+                    if (root != current || library != client || isDestroyed()) return;
+                    libraryFailure(error, retry);
                 });
                 return;
             }
             handler.post(() -> {
-                if (root != current || isDestroyed()) return;
+                if (root != current || library != client || isDestroyed()) return;
                 java.util.Set<String> displayed = new java.util.HashSet<>();
                 for (int i = 0; i < adapter.getCount(); i++) displayed.add(adapter.getItem(i).id);
                 java.util.Set<String> removed = borrow ? java.util.Collections.emptySet() : bookIds(records("removed"));
@@ -2749,8 +2807,8 @@ public final class MainActivity extends Activity {
             }
         });
         append(scrubber, 3);
-        bookTiming = text("", 14, false);
-        timing = text("", 14, false);
+        bookTiming = new TimingCard(R.string.playback_progress_book, true);
+        trackTiming = new TimingCard(R.string.playback_progress_track, false);
         fragmentButton = action("", false, this::fragmentPicker);
         LinearLayout comments = new LinearLayout(this);
         comments.setOrientation(LinearLayout.VERTICAL);
@@ -2758,6 +2816,50 @@ public final class MainActivity extends Activity {
         showReviews(weight, rating, comments);
         showDescription();
         updatePlayer();
+    }
+
+    private final class TimingCard {
+        private final LinearLayout panel = new LinearLayout(MainActivity.this);
+        private final TextView elapsed;
+        private final TextView remaining;
+        private final TextView total;
+
+        TimingCard(int title, boolean showTotal) {
+            panel.setOrientation(LinearLayout.VERTICAL);
+            panel.setBackground(surface(CARD));
+            panel.setPaddingRelative(dp(12), dp(10), dp(12), dp(10));
+            panel.setScreenReaderFocusable(true);
+            panel.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+
+            TextView heading = styledText(tr(title), 16, true);
+            heading.setTextColor(TEAL);
+            heading.setPadding(0, 0, 0, dp(4));
+            heading.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            panel.addView(heading);
+            elapsed = metric(R.string.playback_progress_listened);
+            remaining = metric(R.string.playback_progress_remaining);
+            total = showTotal ? metric(R.string.playback_progress_total) : null;
+            append(panel, 7);
+        }
+
+        private TextView metric(int labelResource) {
+            LinearLayout line = row();
+            line.setGravity(Gravity.TOP);
+            line.setPadding(0, dp(3), 0, dp(3));
+            line.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            TextView label = styledText(tr(labelResource), 14, false);
+            label.setTextColor(MUTED);
+            label.setPaddingRelative(0, 0, dp(10), 0);
+            line.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
+            TextView value = styledText("", 16, false);
+            value.setTypeface(Typeface.create("sans-serif-medium",
+                    preferences.getBoolean("bold_text", false) ? Typeface.BOLD : Typeface.NORMAL));
+            value.setGravity(Gravity.END);
+            value.setFontFeatureSettings("'tnum'");
+            line.addView(value, new LinearLayout.LayoutParams(-2, -2));
+            panel.addView(line, new LinearLayout.LayoutParams(-1, -2));
+            return value;
+        }
     }
 
     private void cancelDescriptionLoads() {
@@ -3180,20 +3282,18 @@ public final class MainActivity extends Activity {
         boolean approximateRemaining = remaining < 0 && approximate > 0
                 && progress.elapsed >= 0 && progress.elapsed <= approximate;
         if (approximateRemaining) remaining = approximate - progress.elapsed;
-        String bookLabel = tr(R.string.ui_book_listened) + progressTime(progress.elapsed)
-                + tr(R.string.ui_remaining) + (approximateRemaining ? "≈\u00a0" : "") + progressTime(remaining)
-                + tr(R.string.ui_total) + (approximate > 0 ? "≈\u00a0" : "") + progressTime(displayedTotal);
-        if (!bookLabel.contentEquals(bookTiming.getText())) {
-            bookTiming.setText(bookLabel);
-            bookTiming.setContentDescription(tr(R.string.ui_book_listened_2) + spokenProgress(progress.elapsed)
+        boolean bookChanged = updateTiming(bookTiming.elapsed, progress.elapsed, false);
+        bookChanged |= updateTiming(bookTiming.remaining, remaining, approximateRemaining);
+        bookChanged |= updateTiming(bookTiming.total, displayedTotal, approximate > 0);
+        if (bookChanged) {
+            bookTiming.panel.setContentDescription(tr(R.string.ui_book_listened_2) + spokenProgress(progress.elapsed)
                     + tr(R.string.ui_remaining_2) + (approximateRemaining ? tr(R.string.ui_approximately) : "") + spokenProgress(remaining)
                     + tr(R.string.ui_total_2) + (approximate > 0 ? tr(R.string.ui_approximately) : "") + spokenProgress(displayedTotal));
         }
-        String timeLabel = tr(R.string.ui_track_listened) + progressTime(progress.fragmentElapsed)
-                + tr(R.string.ui_remaining) + progressTime(progress.fragmentRemaining);
-        if (!timeLabel.contentEquals(timing.getText())) {
-            timing.setText(timeLabel);
-            timing.setContentDescription(tr(R.string.ui_current_track_listened) + spokenProgress(progress.fragmentElapsed)
+        boolean trackChanged = updateTiming(trackTiming.elapsed, progress.fragmentElapsed, false);
+        trackChanged |= updateTiming(trackTiming.remaining, progress.fragmentRemaining, false);
+        if (trackChanged) {
+            trackTiming.panel.setContentDescription(tr(R.string.ui_current_track_listened) + spokenProgress(progress.fragmentElapsed)
                     + tr(R.string.ui_remaining_2) + spokenProgress(progress.fragmentRemaining));
         }
         playButton.setEnabled(playback.player == null || playback.prepared);
@@ -3207,8 +3307,11 @@ public final class MainActivity extends Activity {
         if (!seeking) scrubber.setProgress(position);
     }
 
-    private static String progressTime(long millis) {
-        return millis < 0 ? tr(R.string.ui_unknown_3) : time(millis);
+    private static boolean updateTiming(TextView view, long millis, boolean approximate) {
+        String value = millis < 0 ? "—" : (approximate ? "≈\u00a0" : "") + time(millis);
+        if (value.contentEquals(view.getText())) return false;
+        view.setText(value);
+        return true;
     }
 
     private String spokenProgress(long millis) {
@@ -3270,9 +3373,19 @@ public final class MainActivity extends Activity {
     private interface Result<T> { void accept(T value); }
 
     private <T> void request(String label, Job<T> job, Result<T> done) {
+        request(label, job, done, null);
+    }
+
+    private <T> void request(String label, Job<T> job, Result<T> done, Runnable customRetry) {
         if (busy) return;
+        Runnable retry = customRetry != null ? customRetry : () -> request(label, job, done);
+        if (!hasNetwork()) {
+            libraryFailure(null, retry);
+            return;
+        }
         busy = true;
         int ticket = generation;
+        LinearLayout current = root;
         message(label);
         worker.execute(() -> {
             try {
@@ -3280,6 +3393,7 @@ public final class MainActivity extends Activity {
                 handler.post(() -> {
                     if (ticket != generation) return;
                     busy = false;
+                    if (root != current || isDestroyed()) return;
                     message("");
                     done.accept(data);
                 });
@@ -3287,11 +3401,8 @@ public final class MainActivity extends Activity {
                 handler.post(() -> {
                     if (ticket != generation) return;
                     busy = false;
-                    if (failure instanceof java.net.SocketTimeoutException) message(tr(R.string.ui_the_library_did_not_respond_in_time));
-                    else if (failure instanceof java.net.UnknownHostException) message(tr(R.string.ui_the_library_address_could_not_be_found));
-                    else if (failure instanceof javax.net.ssl.SSLException) message(tr(R.string.ui_secure_connection_error));
-                    else if (failure.getClass() == java.io.IOException.class) message(failure.getMessage());
-                    else message(tr(R.string.ui_could_not_load_data_check_the_address_and));
+                    if (root != current || isDestroyed()) return;
+                    libraryFailure(failure, retry);
                 });
             }
         });
