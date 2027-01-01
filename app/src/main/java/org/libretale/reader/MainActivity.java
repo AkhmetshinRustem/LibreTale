@@ -69,6 +69,7 @@ public final class MainActivity extends Activity {
     private boolean offlineShell;
     private boolean networkWasAvailable;
     private boolean screenVisible;
+    private final java.util.ArrayDeque<RadioScreen> radioPages = new java.util.ArrayDeque<>();
     private int selectedTab;
     private int shelfTab;
     private LinearLayout root;
@@ -113,7 +114,8 @@ public final class MainActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private LinearLayout page;
     private TextView status;
-    private Button statusAction;
+    private Button statusAction, reconnectAction;
+    private boolean hasReconnectButton;
     private SharedPreferences preferences;
     private Daisy library;
     private SeekBar scrubber;
@@ -147,11 +149,18 @@ public final class MainActivity extends Activity {
         playback.attach(playbackChanged, reason -> { if (showingPlayer) message(reason); });
         savedLogin = new SavedLogin(preferences);
         restoreScreen = state;
+        if (state != null) statsPeriod = state.getInt("statsPeriod",7);
         downloads = ((ReaderApplication) getApplication()).downloads();
         downloads.attach(downloadListener);
         networkWasAvailable = hasNetwork();
         offlineShell = preferences.contains("address") || records("downloads").length() > 0 || !networkWasAvailable;
-        if (offlineShell) {
+        if (state != null && state.containsKey("radioPage")) {
+            settings();
+            ArrayList<Bundle> savedPages = state.getParcelableArrayList("radioPage");
+            if (savedPages != null) {
+                for (Bundle saved : savedPages) openRadioSettingsPage(saved.getInt("mode"),saved);
+            }
+        } else if (offlineShell) {
             if (state != null && state.getInt("tab") == 2) restoreSettings(state.getString("settings", ""));
             else shelf(1);
             if (!networkWasAvailable && state != null && recordKey("downloads").equals(state.getString("account"))) {
@@ -165,6 +174,7 @@ public final class MainActivity extends Activity {
         }
         else if (savedLogin.accounts().isEmpty()) loginScreen();
         else accountsScreen();
+        if (getIntent().hasExtra("radioTab")) showRadioTab(getIntent().getIntExtra("radioTab",0));
         if (getIntent().getBooleanExtra("showDownloads", false)) shelf(1);
         if (playback.notifications.shouldResume(getIntent())) resumeFromNotification();
         playback.refreshNotification();
@@ -175,11 +185,14 @@ public final class MainActivity extends Activity {
                     preferences.getString("name", ""), secret, false);
         } catch (Exception error) {
             message(tr(R.string.ui_saved_sign_in_details_are_unavailable_enter_your));
+            offerReconnect();
         }
         handler.postDelayed(tick, 1000);
     }
 
     private void screen(String title, String subtitle) {
+        disposeRadioPages();
+        statsRefresh = null;
         cancelDescriptionLoads();
         shelfTotals = null;
         passwordField = null;
@@ -236,6 +249,8 @@ public final class MainActivity extends Activity {
         if (!title.isEmpty()) screenHeading(title);
         if (!subtitle.isEmpty()) text(subtitle, 16, false).setTextColor(MUTED);
         status = text("", 17, false);
+        reconnectAction = null;
+        hasReconnectButton = false;
         statusAction = null;
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         status.setVisibility(View.GONE);
@@ -274,8 +289,7 @@ public final class MainActivity extends Activity {
     private boolean onlineLibrary() { return library != null && hasNetwork(); }
 
     private AlertDialog.Builder dialog() {
-        return new AlertDialog.Builder(this, palette.light
-                ? android.R.style.Theme_Material_Light_Dialog_Alert : android.R.style.Theme_Material_Dialog_Alert);
+        return new ReaderDialog(this,palette,interfaceScale * getResources().getDisplayMetrics().density,textScale);
     }
 
     private float fontSize(int base) {
@@ -320,7 +334,14 @@ public final class MainActivity extends Activity {
 
     private Button action(String label, boolean primary, Runnable callback) {
         Button button = button(label, primary, callback);
-        append(button, 3);
+        if (selectedTab == 2 && !primary) {
+            button.setBackground(buttonSurface(false,10,palette.contrast ? palette.border : 0));
+            button.setPaddingRelative(dp(12),dp(9),dp(12),dp(9));
+            button.setCompoundDrawablePadding(dp(10));
+            if (label.equals(tr(R.string.ui_back_to_appearance)))
+                button.setCompoundDrawablesRelative(tintedIcon(R.drawable.ic_back,TEAL,20),null,null,null);
+        }
+        append(button, selectedTab == 2 ? 5 : 3);
         return button;
     }
 
@@ -531,7 +552,19 @@ public final class MainActivity extends Activity {
         return field;
     }
 
+    private void offerReconnect() {
+        if (hasReconnectButton || reconnectAction != null) return;
+        reconnectAction = button(tr(R.string.ui_retry_connection),true,this::reconnect);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1,-2);
+        params.bottomMargin = dp(4);
+        page.addView(reconnectAction,page.indexOfChild(status) + 1,params);
+    }
+
     private void message(String value) {
+        if (reconnectAction != null) {
+            page.removeView(reconnectAction);
+            reconnectAction = null;
+        }
         if (statusAction != null) {
             page.removeView(statusAction);
             statusAction = null;
@@ -541,6 +574,10 @@ public final class MainActivity extends Activity {
     }
 
     private void libraryFailure(Exception error, Runnable retry) {
+        libraryFailure(error,retry,false);
+    }
+
+    private void libraryFailure(Exception error, Runnable retry, boolean reconnecting) {
         int label = R.string.ui_retry;
         String detail;
         if (error == null || !hasNetwork()) {
@@ -567,6 +604,8 @@ public final class MainActivity extends Activity {
             retry = null;
         }
         message(detail);
+        if (reconnecting && label == R.string.ui_retry) retry = null;
+        if (reconnecting || library != null || preferences.contains("address")) offerReconnect();
         if (retry != null) {
             statusAction = button(tr(label), false, retry);
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
@@ -597,7 +636,6 @@ public final class MainActivity extends Activity {
                     .show());
         }
         if (library != null || offlineShell) {
-            action(tr(R.string.ui_back_to_settings), false, this::settings);
             navigation();
         }
     }
@@ -712,8 +750,12 @@ public final class MainActivity extends Activity {
             else if (getIntent().getBooleanExtra("showDownloads", false)) {
                 getIntent().removeExtra("showDownloads");
                 shelf(1);
-            } else if (!showingPlayer && !restoreConnectedScreen()) home();
-        }, retry);
+            } else if (getIntent().hasExtra("radioTab")) {
+                showRadioTab(getIntent().getIntExtra("radioTab",0));
+                getIntent().removeExtra("radioTab");
+            } else if (!radioPages.isEmpty()) restoreScreen = null;
+            else if (!showingPlayer && !restoreConnectedScreen()) home();
+        }, retry, !save && account == null);
     }
 
     private void home() {
@@ -722,6 +764,8 @@ public final class MainActivity extends Activity {
             offlineShell = true;
             screen(tr(R.string.ui_library), tr(R.string.ui_connect_to_the_internet_to_open_the_catalog));
             action(tr(R.string.ui_retry_connection), true, this::reconnect);
+            hasReconnectButton = true;
+            radioLink();
             action(tr(R.string.ui_open_downloaded_books), false, () -> shelf(1));
             navigation();
             return;
@@ -729,12 +773,10 @@ public final class MainActivity extends Activity {
         selectedTab = 0;
         screen(tr(R.string.ui_library), "");
         if (library.canSearch() || library.canBrowse() || library.isLogos()) searchBar();
-        Button catalog = catalogLink(tr(R.string.ui_catalog), this::openCatalog);
-        catalog.setBackground(surface(CARD));
-        catalog.setPaddingRelative(dp(24), dp(6), dp(12), dp(6));
-        catalog.setCompoundDrawablesRelative(tintedIcon(R.drawable.ic_shelf_library, TEAL, 20),
-                null, catalog.getCompoundDrawablesRelative()[2], null);
-        if (library.canBrowse() || library.isLogos()) append(catalog, 12);
+        if (library.canBrowse() || library.isLogos()) {
+            homeLink(R.string.ui_catalog, R.drawable.ic_shelf_library, this::openCatalog);
+        }
+        radioLink();
         text(tr(R.string.ui_recently_opened), 19, true);
         JSONArray recent = records("recent");
         if (recent.length() == 0) text(tr(R.string.ui_recently_opened_books_appear_here), 14, false);
@@ -770,6 +812,19 @@ public final class MainActivity extends Activity {
         page.addView(catalogDivider(), new LinearLayout.LayoutParams(-1, dp(1)));
     }
 
+    private void radioLink() {
+        homeLink(R.string.radio, R.drawable.ic_radio, () -> openRadio(false));
+    }
+
+    private void homeLink(int title, int icon, Runnable open) {
+        Button link = catalogLink(tr(title), open);
+        link.setBackground(surface(CARD));
+        link.setPaddingRelative(dp(24), dp(6), dp(12), dp(6));
+        link.setCompoundDrawablesRelative(tintedIcon(icon, TEAL, 20),
+                null, link.getCompoundDrawablesRelative()[2], null);
+        append(link, 12);
+    }
+
     private Button catalogLink(String title, Runnable open) {
         Button link = button(title, false, open);
         link.setBackground(new android.graphics.drawable.RippleDrawable(
@@ -791,12 +846,10 @@ public final class MainActivity extends Activity {
     }
 
     private void reconnect() {
+        if (busy) return;
         if (!hasNetwork()) {
             message(tr(R.string.ui_no_internet_connection_you_can_listen_to_downloaded));
-            return;
-        }
-        if (library != null) {
-            home();
+            offerReconnect();
             return;
         }
         try {
@@ -829,38 +882,64 @@ public final class MainActivity extends Activity {
         root.addView(miniPlayer);
         miniControlsMounted = true;
         updateMiniPlayer(playback.prepared && playback.player.isPlaying());
-        LinearLayout navigation = row();
-        navigation.setBaselineAligned(false);
-        navigation.setGravity(Gravity.TOP);
-        navigation.setPadding(dp(6), dp(3), dp(6), dp(3));
-        navigation.setBackground(panel(PAPER, 0));
-        String[] names = {tr(R.string.ui_library), tr(R.string.ui_my_books), tr(R.string.ui_settings)};
-        int[] artwork = {R.drawable.ic_shelf_library, R.drawable.ic_shelf_book, R.drawable.ic_shelf_settings};
         Runnable[] actions = {this::home, () -> shelf(0), this::settings};
-        for (int i = 0; i < names.length; i++) {
-            final int index = i;
-            boolean selected = selectedTab == i;
-            Button tab = button(names[i], false, () -> {
-                if (selectedTab != index || !isRootScreen()) {
-                    generation++;
-                    busy = false;
-                    actions[index].run();
-                }
-            });
-            tab.setSelected(selected);
+        root.addView(tabs(this,palette,selectedTab,this::dp,textScale,index -> {
+            if (index == 2 && !radioPages.isEmpty()) {
+                closeRadioPage(true);
+                return;
+            }
+            if (selectedTab != index || !isRootScreen()) {
+                generation++;
+                busy = false;
+                actions[index].run();
+            }
+        }));
+    }
+
+    static LinearLayout tabs(android.app.Activity host, ReaderTheme theme, int selected,
+            java.util.function.IntUnaryOperator dp, float font, java.util.function.IntConsumer select) {
+        LinearLayout bar = new LinearLayout(host);
+        bar.setBaselineAligned(false);
+        int x = dp.applyAsInt(6), y = dp.applyAsInt(3), gap = dp.applyAsInt(2);
+        bar.setPadding(x,y,x,y);
+        bar.setBackgroundColor(theme.paper);
+        int[] names = {R.string.ui_library,R.string.ui_my_books,R.string.ui_settings};
+        int[] icons = {R.drawable.ic_shelf_library,R.drawable.ic_shelf_book,R.drawable.ic_shelf_settings};
+        for (int i=0;i<names.length;i++) {
+            int index = i;
+            boolean active = selected == i;
+            int color = active ? theme.accent : theme.muted;
+            Button tab = new Button(host);
+            tab.setAllCaps(false);
+            tab.setText(tr(names[i]));
+            tab.setSelected(active);
             tab.setGravity(Gravity.CENTER);
-            tab.setPadding(dp(2), dp(4), dp(2), dp(4));
-            tab.setTextSize(fontSize(12));
-            tab.setTextColor(selected ? TEAL : MUTED);
-            tab.setCompoundDrawablePadding(dp(3));
-            tab.setCompoundDrawables(null, tintedIcon(artwork[i], selected ? TEAL : MUTED, 20), null, null);
-            tab.setBackground(surface(selected ? CARD : PAPER));
+            tab.setIncludeFontPadding(false);
+            if (host.getSharedPreferences("reader",0).getBoolean("bold_text",false))
+                tab.setTypeface(Typeface.DEFAULT_BOLD);
+            tab.setMinHeight(Math.max(dp.applyAsInt(48),Math.round(48*host.getResources().getDisplayMetrics().density)));
+            tab.setPadding(gap,dp.applyAsInt(4),gap,dp.applyAsInt(4));
+            tab.setTextSize(12*font);
+            tab.setTextColor(color);
+            tab.setCompoundDrawablePadding(y);
+            android.graphics.drawable.Drawable icon = host.getDrawable(icons[i]).mutate();
+            icon.setTint(color);
+            icon.setBounds(0,0,dp.applyAsInt(20),dp.applyAsInt(20));
+            tab.setCompoundDrawables(null,icon,null,null);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(active ? theme.surface : theme.paper);
+            bg.setCornerRadius(dp.applyAsInt(7));
+            tab.setBackgroundTintList(null);
+            tab.setBackground(new android.graphics.drawable.RippleDrawable(
+                    ColorStateList.valueOf(theme.light ? 0x24000000 : 0x26FFFFFF),bg,null));
+            tab.setStateListAnimator(null);
             tab.setElevation(0);
-            LinearLayout.LayoutParams tabLayout = new LinearLayout.LayoutParams(0, -1, 1);
-            tabLayout.setMargins(dp(2), 0, dp(2), 0);
-            navigation.addView(tab, tabLayout);
+            tab.setOnClickListener(v -> select.accept(index));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0,-1,1);
+            params.setMargins(gap,0,gap,0);
+            bar.addView(tab,params);
         }
-        root.addView(navigation);
+        return bar;
     }
 
     private void updateMiniPlayer(boolean playing) {
@@ -1351,6 +1430,7 @@ public final class MainActivity extends Activity {
                 } else {
                     message(adapter.isEmpty() ? tr(R.string.ui_could_not_load_the_ranking)
                             : tr(R.string.ui_could_not_update_the_ranking_showing_the_saved));
+                    offerReconnect();
                     action(tr(R.string.ui_retry), false, this::popular);
                 }
             });
@@ -1414,30 +1494,130 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private void openRadio(boolean manage) {
+        if (manage) openRadioSettingsPage(RadioScreen.SETTINGS,null);
+        else startActivity(new Intent(this,RadioActivity.class).addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION));
+    }
+
+    // Only the content above the player and tab bar changes. Keep the previous
+    // view attached so Back restores its scroll position and existing controls.
+    void openRadioSettingsPage(int mode,Bundle state) {
+        RadioScreen previous = radioPages.peek();
+        if (previous == null ? mode != RadioScreen.SETTINGS
+                : previous.mode == RadioScreen.CHECK || mode == RadioScreen.SETTINGS || previous.mode == mode) return;
+        RadioScreen next = new RadioScreen(this,mode,state,previous);
+        if (previous != null) previous.stop();
+        View content = previous == null ? root.getChildAt(0) : previous.content();
+        content.setVisibility(View.GONE);
+        radioPages.push(next);
+        root.addView(next.content(),1,new LinearLayout.LayoutParams(-1,0,1));
+        if (screenVisible) next.start();
+    }
+
+    private void closeRadioPage(boolean allPages) {
+        RadioScreen current = radioPages.peek();
+        if (current == null) return;
+        getSystemService(android.view.inputmethod.InputMethodManager.class)
+                .hideSoftInputFromWindow(current.content().getWindowToken(),0);
+        do {
+            RadioScreen removed = radioPages.pop();
+            removed.dispose();
+            root.removeView(removed.content());
+        } while (allPages && !radioPages.isEmpty());
+        RadioScreen previous = radioPages.peek();
+        if (previous == null) {
+            root.getChildAt(0).setVisibility(View.VISIBLE);
+        } else {
+            previous.content().setVisibility(View.VISIBLE);
+            if (current.mode == RadioScreen.STATIONS) previous.syncCatalog(current);
+            if (screenVisible) previous.start();
+        }
+    }
+
+    private void disposeRadioPages() {
+        while (!radioPages.isEmpty()) radioPages.pop().dispose();
+    }
+
+    private void settingsGroup(int title) {
+        text(tr(title),15,true).setTextColor(TEAL);
+    }
+
+    private void settingsEntry(int title,int icon,Runnable open) {
+        Button link = action(tr(title),false,open);
+        link.setCompoundDrawablesRelative(tintedIcon(icon,TEAL,20),null,
+                tintedIcon(R.drawable.ic_catalog_next,TEAL,18),null);
+    }
+
     private void settings() {
         selectedTab = 2;
         screen(tr(R.string.ui_settings), "");
-        action(tr(R.string.ui_accounts), false, this::accountsScreen);
-        action(tr(R.string.ui_playback), false, this::playbackSettings);
-        action(tr(R.string.ui_appearance), false, this::appearanceSettings);
+        settingsGroup(R.string.settings_listening);
+        settingsEntry(R.string.ui_accounts,R.drawable.ic_account,this::accountsScreen);
+        settingsEntry(R.string.ui_playback,R.drawable.ic_play,this::playbackSettings);
+        settingsEntry(R.string.radio,R.drawable.ic_radio,() -> openRadio(true));
+        settingsGroup(R.string.settings_app);
+        settingsEntry(R.string.ui_appearance,R.drawable.ic_appearance,this::appearanceSettings);
         languageAction(this::settings);
-        action(tr(R.string.ui_statistics), false, this::statistics);
-        action(tr(R.string.ui_license_and_book_rights), false, this::licenses);
-        action(tr(R.string.about_app), false, this::about);
-        text("LibreTale · " + appVersion(), 14, false).setTextColor(MUTED);
+        settingsGroup(R.string.settings_info);
+        settingsEntry(R.string.ui_statistics,R.drawable.ic_statistics,this::statistics);
+        settingsEntry(R.string.ui_license_and_book_rights,R.drawable.ic_shelf_book,this::licenses);
+        settingsEntry(R.string.about_app,R.drawable.ic_info,this::about);
+        settingsFooter();
         navigation();
+    }
+
+    private void settingsFooter() {
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.VERTICAL);
+        footer.setGravity(Gravity.CENTER_HORIZONTAL);
+        footer.setPadding(dp(8),dp(18),dp(8),dp(10));
+        footer.setScreenReaderFocusable(true);
+
+        LinearLayout ornament = row();
+        for (int i = 0; i < 2; i++) {
+            View rule = new View(this);
+            rule.setBackgroundColor(palette.border);
+            ornament.addView(rule,dp(44),Math.max(1,dp(1)));
+            if (i == 0) {
+                ImageView mark = new ImageView(this);
+                mark.setImageDrawable(tintedIcon(R.drawable.ic_notification_reading,TEAL,24));
+                mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                ornament.addView(mark,dp(48),dp(24));
+            }
+        }
+        footer.addView(ornament,-2,-2);
+        TextView name = styledText(tr(R.string.app_name) + " · " + appVersion(),15,false);
+        name.setTypeface(Typeface.DEFAULT_BOLD);
+        name.setGravity(Gravity.CENTER);
+        name.setPadding(0,dp(6),0,dp(4));
+        footer.addView(name,-1,-2);
+        int year = java.time.Year.now().getValue();
+        String years = year > 2026 ? "2026–" + year : "2026";
+        TextView copyright = styledText(tr(R.string.about_copyright,years),14,false);
+        copyright.setTextColor(INK);
+        copyright.setContentDescription("© " + copyright.getText());
+        int tint = android.graphics.Color.luminance(palette.paper) < 0.179f
+                ? android.graphics.Color.WHITE : android.graphics.Color.BLACK;
+        android.graphics.drawable.Drawable mark = tintedIcon(R.drawable.ic_copyright,tint,16);
+        int side = Math.max(dp(16),Math.round(copyright.getTextSize()));
+        mark.setBounds(0,0,side,side);
+        copyright.setCompoundDrawableTintList(ColorStateList.valueOf(tint));
+        copyright.setCompoundDrawablePadding(dp(4));
+        copyright.setCompoundDrawablesRelative(mark,null,null,null);
+        copyright.setGravity(Gravity.CENTER);
+        footer.addView(copyright,-2,-2);
+        append(footer,0);
     }
 
     private void about() {
         screen(tr(R.string.about_app), "");
-        text("LibreTale · " + appVersion(), 14, false).setTextColor(MUTED);
         text(tr(R.string.about_description), 16, false);
         text(tr(R.string.ui_libretale_license), 19, true);
         text(tr(R.string.ui_libretale_is_an_open_source_app_distributed_under)
                 + tr(R.string.ui_gnu_general_public_license_version_3_gplv3_the), 16, false);
         action(tr(R.string.about_github), false,
                 () -> openDescriptionSource("https://github.com/AkhmetshinRustem?tab=repositories"));
-        text(tr(R.string.about_copyright), 14, false).setTextColor(MUTED);
+        settingsFooter();
         navigation();
     }
 
@@ -1446,7 +1626,7 @@ public final class MainActivity extends Activity {
         String[] labels = {tr(R.string.language_system), tr(R.string.language_russian), tr(R.string.language_english)};
         String value = preferences.getString(AppLanguage.PREFERENCE, "");
         int selected = "ru".equals(value) ? 1 : "en".equals(value) ? 2 : 0;
-        action(tr(R.string.app_language) + " · " + labels[selected], false, () -> dialog()
+        Button language = action(tr(R.string.app_language) + " · " + labels[selected], false, () -> dialog()
                 .setTitle(tr(R.string.app_language))
                 .setSingleChoiceItems(labels, selected, (popup, choice) -> {
                     popup.dismiss();
@@ -1458,6 +1638,8 @@ public final class MainActivity extends Activity {
                 })
                 .setNegativeButton(tr(R.string.ui_cancel), null)
                 .show());
+        if (selectedTab == 2) language.setCompoundDrawablesRelative(tintedIcon(R.drawable.ic_radio_languages,TEAL,20),
+                null,tintedIcon(R.drawable.ic_catalog_next,TEAL,18),null);
     }
 
     private void licenses() {
@@ -1481,7 +1663,6 @@ public final class MainActivity extends Activity {
                 () -> openDescriptionSource("https://github.com/kvark128/lkf"));
         action(tr(R.string.ui_read_the_lkf_decoder_mit_license), false,
                 () -> licenseText(tr(R.string.ui_lkf_decoder_mit_license), "LKF-LICENSE.txt"));
-        action(tr(R.string.ui_back_to_settings), false, this::settings);
         navigation();
     }
 
@@ -1531,12 +1712,12 @@ public final class MainActivity extends Activity {
         settingSwitch(tr(R.string.ui_automatically_open_the_next_track), "auto_next", true, () -> {});
         settingSwitch(tr(R.string.ui_play_when_a_book_is_opened), "auto_play", true, () -> {});
         settingSwitch(tr(R.string.ui_keep_the_player_screen_on), "keep_player_awake", false, () -> {});
+        settingsGroup(R.string.settings_controls);
         int back = preferences.getInt("jump_back", 15);
         int forward = preferences.getInt("jump_forward", 30);
         action(tr(R.string.ui_skip_back) + back + tr(R.string.ui_sec), false, () -> jumpSetting("jump_back", back));
         action(tr(R.string.ui_skip_forward) + forward + tr(R.string.ui_sec), false, () -> jumpSetting("jump_forward", forward));
         action(playback.sleepDeadline == 0 ? tr(R.string.ui_sleep_timer) : tr(R.string.ui_sleep_timer_on), false, this::sleepTimer);
-        action(tr(R.string.ui_back_to_settings), false, this::settings);
         navigation();
     }
 
@@ -1556,7 +1737,6 @@ public final class MainActivity extends Activity {
         settingSwitch(tr(R.string.ui_bold_text), "bold_text", false, this::appearanceSettings);
         settingSwitch(tr(R.string.ui_show_logos_ratings_and_reviews), "logos_reviews", true, () -> {});
         text(tr(R.string.ui_reviews_are_loaded_from_the_logos_website_using), 13, false).setTextColor(MUTED);
-        action(tr(R.string.ui_back_to_settings), false, this::settings);
         navigation();
     }
 
@@ -1576,6 +1756,8 @@ public final class MainActivity extends Activity {
                 GradientDrawable swatch = pageBackground(preview, 6);
                 swatch.setStroke(Math.max(1, dp(2)), preview.accent);
                 swatch.setBounds(0, 0, dp(34), dp(28));
+                item.setTextColor(INK);
+                item.setCheckMarkTintList(ColorStateList.valueOf(TEAL));
                 item.setCompoundDrawablesRelative(swatch, null, null, null);
                 item.setCompoundDrawablePadding(dp(10));
                 item.setTextSize(fontSize(15));
@@ -1684,7 +1866,14 @@ public final class MainActivity extends Activity {
         Switch control = new Switch(this);
         control.setText(title);
         control.setTextColor(INK);
-        control.setTextSize(fontSize(16));
+        control.setTextSize(fontSize(15));
+        control.setBackground(buttonSurface(false,10,palette.contrast ? palette.border : 0));
+        control.setPaddingRelative(dp(12),dp(8),dp(12),dp(8));
+        control.setSwitchPadding(dp(12));
+        if (preferences.getBoolean("bold_text",false)) control.setTypeface(Typeface.DEFAULT_BOLD);
+        int[][] states = {{android.R.attr.state_checked},{}};
+        control.setThumbTintList(new ColorStateList(states,new int[]{TEAL,MUTED}));
+        control.setTrackTintList(new ColorStateList(states,new int[]{(TEAL & 0xffffff) | 0x66000000,palette.border}));
         control.setMinHeight(touchSize(48));
         control.setChecked(preferences.getBoolean(key, fallback));
         control.setOnCheckedChangeListener((view, checked) -> {
@@ -1694,70 +1883,229 @@ public final class MainActivity extends Activity {
         append(control, 6);
     }
 
+    private int statsPeriod = 7;
+    private Runnable statsRefresh;
+    private long nextStatsRefresh;
+
+    private LinearLayout statsCard(int title,int art) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(14),dp(13),dp(14),dp(14));
+        GradientDrawable bg = panel(CARD,16);
+        if (palette.contrast) bg.setStroke(dp(2),palette.border);
+        card.setBackground(bg);
+        TextView header = styledText(tr(title),17,true);
+        header.setTypeface(Typeface.DEFAULT_BOLD);
+        header.setPadding(0,0,0,dp(7));
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setCompoundDrawablePadding(dp(9));
+        header.setCompoundDrawablesRelative(tintedIcon(art,TEAL,21),null,null,null);
+        card.addView(header,-1,-2);
+        append(card,10);
+        return card;
+    }
+
+    private TextView statsText(LinearLayout parent,String value,int size,int color) {
+        TextView text = styledText(value,size,false);
+        text.setTextColor(color);
+        text.setPadding(0,dp(4),0,dp(3));
+        parent.addView(text,-1,-2);
+        return text;
+    }
+
+    private TextView statsLine(LinearLayout parent,String title,String value) {
+        LinearLayout line = row();
+        line.setBaselineAligned(false);
+        line.setPadding(0,dp(6),0,dp(6));
+        TextView name = styledText(title,15,false);
+        name.setPaddingRelative(0,0,dp(8),0);
+        line.addView(name,new LinearLayout.LayoutParams(0,-2,1));
+        TextView number = styledText(value,15,false);
+        number.setMaxWidth((int)(getResources().getDisplayMetrics().widthPixels * 0.42));
+        number.setGravity(Gravity.END);
+        number.setTypeface(Typeface.DEFAULT_BOLD);
+        line.addView(number,-2,-2);
+        line.setScreenReaderFocusable(true);
+        parent.addView(line,-1,-2);
+        return number;
+    }
+
+    private String shortTime(long duration) {
+        long seconds = duration / 1000;
+        if (seconds < 60) return tr(R.string.stats_seconds,seconds);
+        long minutes = seconds / 60;
+        return minutes < 60 ? tr(R.string.stats_minutes,minutes)
+                : tr(R.string.stats_hours,minutes / 60,minutes % 60);
+    }
+
+    private android.widget.ProgressBar statsBar(LinearLayout parent) {
+        android.widget.ProgressBar bar = new android.widget.ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(1000);
+        bar.setProgressTintList(ColorStateList.valueOf(TEAL));
+        bar.setProgressBackgroundTintList(ColorStateList.valueOf(palette.border));
+        bar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        parent.addView(bar,-1,dp(9));
+        return bar;
+    }
+
     private void statistics() {
         screen(tr(R.string.ui_statistics), "");
         settingsPage = "statistics";
+        MediaUsage.flush();
         ListeningHistory.Snapshot stats = playback.listeningStatistics(recordKey("playback"));
-        text(tr(R.string.ui_listening_on_this_device), 21, true);
-        text(tr(R.string.ui_includes_listening_time_from_all_accounts), 14, false).setTextColor(MUTED);
-        TextView total = text(spokenTime(stats.total), 25, false);
-        total.setTextColor(TEAL);
-        total.setContentDescription(tr(R.string.ui_total_listening_time) + spokenTime(stats.total));
-        text(tr(R.string.ui_all_time), 14, false).setTextColor(MUTED);
-        if (stats.total > stats.days.values().stream().mapToLong(Long::longValue).sum()) {
-            text(tr(R.string.ui_the_total_includes_older_activity_saved_only_as),
-                    14, false).setTextColor(MUTED);
+        LibraryStore store = ((ReaderApplication)getApplication()).libraryStore();
+        MediaUsage.Snapshot usage = new MediaUsage.Snapshot(store.metrics(),stats.today);
+        int[] periods = {1,7,30,0};
+        int[] labels = {R.string.ui_today,R.string.stats_seven,R.string.stats_month,R.string.ui_all_time};
+        int[] descriptions = {R.string.ui_today,R.string.ui_last_7_days_including_today,
+                R.string.ui_last_30_days_including_today,R.string.ui_all_time};
+        Button[] tabs = new Button[periods.length];
+        LinearLayout selector = row();
+        selector.setBaselineAligned(false);
+        selector.setBackground(panel(CARD,12));
+        selector.setPadding(dp(3),dp(3),dp(3),dp(3));
+        boolean narrow = getResources().getConfiguration().screenWidthDp < 350 * textScale *
+                getResources().getConfiguration().fontScale;
+        if (narrow) selector.setOrientation(LinearLayout.VERTICAL);
+        append(selector,10);
+        LinearLayout line = selector;
+        for (int i=0;i<periods.length;i++) {
+            int days = periods[i];
+            if (narrow && i%2==0) {
+                line = row();
+                line.setBaselineAligned(false);
+                selector.addView(line,-1,-2);
+            }
+            Button tab = button(tr(labels[i]),false,() -> {
+                statsPeriod = days;
+                if (statsRefresh != null) statsRefresh.run();
+            });
+            tab.setGravity(Gravity.CENTER);
+            tab.setTextSize(fontSize(14));
+            tab.setPadding(dp(2),dp(4),dp(2),dp(4));
+            tab.setContentDescription(tr(descriptions[i]));
+            line.addView(tab,new LinearLayout.LayoutParams(0,-1,1));
+            tabs[i] = tab;
         }
-        listeningTime(tr(R.string.ui_today), stats.forDay(stats.today));
-        listeningTime(tr(R.string.ui_last_7_days_including_today), stats.lastDays(7));
-        listeningTime(tr(R.string.ui_last_30_days_including_today), stats.lastDays(30));
+        LinearLayout overview = statsCard(R.string.ui_listening_on_this_device,R.drawable.ic_notification_reading);
+        TextView total = statsText(overview,"",29,TEAL);
+        total.setTypeface(Typeface.DEFAULT_BOLD);
+        TextView comparison = statsText(overview,"",14,MUTED);
+        TextView books = statsLine(overview,tr(R.string.stats_books),"");
+        TextView radio = statsLine(overview,tr(R.string.radio),"");
+        TextView averageDay = statsLine(overview,tr(R.string.stats_daily),"");
+        statsText(overview,tr(R.string.ui_includes_listening_time_from_all_accounts),13,MUTED);
 
-        text(tr(R.string.ui_daily_listening_time), 19, true);
-        if (stats.activeDays(7) == 0) {
-            text(tr(R.string.ui_no_listening_activity_in_the_last_7_days), 15, false).setTextColor(MUTED);
-        } else {
-            showListeningWeek(stats);
-        }
+        LinearLayout traffic = statsCard(R.string.stats_data,R.drawable.ic_download);
+        TextView bytes = statsText(traffic,"",24,TEAL);
+        bytes.setTypeface(Typeface.DEFAULT_BOLD);
+        android.widget.ProgressBar share = statsBar(traffic);
+        TextView bookBytes = statsLine(traffic,tr(R.string.stats_book_data),"");
+        bookBytes.setTextColor(TEAL);
+        TextView radioBytes = statsLine(traffic,tr(R.string.stats_radio_data),"");
+        String since = usage.since.format(java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy",AppLanguage.locale()));
+        statsText(traffic,tr(R.string.stats_since,since),13,MUTED);
+        Button details = button(tr(R.string.stats_explain),false,() -> dialog()
+                .setTitle(tr(R.string.stats_explain)).setMessage(tr(R.string.stats_method))
+                .setPositiveButton(tr(R.string.ui_close),null).show());
+        details.setTextColor(TEAL);
+        details.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        details.setPadding(0,dp(4),0,dp(4));
+        details.setBackground(surface(CARD));
+        traffic.addView(details,-1,-2);
 
-        text(tr(R.string.ui_listening_habits), 19, true);
-        text(tr(R.string.ui_days_listened_in_the_last_30_days) + stats.activeDays(30) + tr(R.string.ui_out_of_30), 16, false);
-        text(tr(R.string.ui_current_streak) + listeningDays(stats.streak) + tr(R.string.ui_in_a_row), 16, false);
-        text(tr(R.string.ui_longest_streak) + listeningDays(stats.bestStreak) + tr(R.string.ui_in_a_row), 16, false);
-        text(tr(R.string.ui_listening_today_or_yesterday_keeps_the_streak_active), 14, false).setTextColor(MUTED);
+        Runnable refresh = () -> {
+            nextStatsRefresh = android.os.SystemClock.elapsedRealtime() + 15000;
+            MediaUsage.flush();
+            ListeningHistory.Snapshot current = playback.listeningStatistics(recordKey("playback"));
+            MediaUsage.Snapshot now = new MediaUsage.Snapshot(store.metrics(),current.today);
+            int days = statsPeriod;
+            for (int i=0;i<periods.length;i++) {
+                boolean active = periods[i] == days;
+                if (tabs[i].isSelected() == active && tabs[i].getTag() != null) continue;
+                tabs[i].setTag(Boolean.TRUE);
+                tabs[i].setSelected(active);
+                tabs[i].setTextColor(active ? palette.onAccent : INK);
+                tabs[i].setBackground(surface(active ? TEAL : CARD));
+            }
+            long bookTime = days == 0 ? current.total : current.lastDays(days);
+            long radioTime = now.sum(MediaUsage.TIME,current.today,days);
+            long sum = bookTime + radioTime;
+            total.setText(shortTime(sum));
+            total.setContentDescription(tr(R.string.ui_total_listening_time) + spokenTime(sum));
+            books.setText(shortTime(bookTime));
+            radio.setText(shortTime(radioTime));
+            averageDay.setText(days == 0 ? "" : shortTime(sum/days));
+            ((View)averageDay.getParent()).setVisibility(days > 1 ? View.VISIBLE : View.GONE);
+            long previous = days == 0 ? 0 : current.lastDays(days*2)-bookTime
+                    + now.sum(MediaUsage.TIME,current.today.minusDays(days),days);
+            String change = "";
+            if (days > 0 && previous > 0) {
+                change = tr(R.string.stats_previous,shortTime(previous),
+                        java.text.NumberFormat.getPercentInstance(AppLanguage.locale()).format((sum-previous)/(double)previous));
+            } else if (days == 0 && current.total > current.days.values().stream().mapToLong(Long::longValue).sum())
+                change = tr(R.string.ui_the_total_includes_older_activity_saved_only_as);
+            comparison.setText(change);
+            comparison.setVisibility(change.isEmpty() ? View.GONE : View.VISIBLE);
+            long b = now.sum(MediaUsage.BOOK,current.today,days);
+            long r = now.sum(MediaUsage.BYTES,current.today,days);
+            boolean supported = MediaUsage.received() >= 0;
+            bytes.setText(supported ? tr(R.string.stats_approx,storageSize(b+r)) : storageSize(b));
+            share.setVisibility(b+r > 0 && supported ? View.VISIBLE : View.GONE);
+            share.setProgress((int)Math.round(1000.0*b/Math.max(1,b+r)));
+            String size = storageSize(b);
+            if (supported && b+r > 0) {
+                String percent = java.text.NumberFormat.getPercentInstance(AppLanguage.locale()).format(b/(double)(b+r));
+                size = tr(R.string.stats_share,size,percent);
+            }
+            bookBytes.setText(size);
+            radioBytes.setText(supported ? tr(R.string.stats_approx,storageSize(r)) : tr(R.string.stats_unknown));
+        };
+        statsRefresh = refresh;
+        refresh.run();
+
+        LinearLayout week = statsCard(R.string.ui_daily_listening_time,R.drawable.ic_statistics);
+        statsText(week,tr(R.string.stats_week_books),14,MUTED);
+        if (stats.activeDays(7) == 0 && usage.sum(MediaUsage.TIME,stats.today,7) == 0)
+            statsText(week,tr(R.string.ui_no_listening_activity_in_the_last_7_days),15,MUTED);
+        else showListeningWeek(week,stats,usage);
+
+        LinearLayout habits = statsCard(R.string.ui_listening_habits,R.drawable.ic_radio_recent);
+        statsLine(habits,tr(R.string.ui_days_listened_in_the_last_30_days),
+                stats.activeDays(30) + tr(R.string.ui_out_of_30));
+        statsLine(habits,tr(R.string.ui_current_streak),listeningDays(stats.streak)+tr(R.string.ui_in_a_row));
+        statsLine(habits,tr(R.string.ui_longest_streak),listeningDays(stats.bestStreak));
         if (stats.busiestDay != null) {
-            java.time.format.DateTimeFormatter dateFormat =
-                    java.time.format.DateTimeFormatter.ofPattern("d MMMM uuuu", AppLanguage.locale());
-            listeningTime(tr(R.string.ui_daily_record) + stats.busiestDay.format(dateFormat), stats.forDay(stats.busiestDay));
+            java.time.format.DateTimeFormatter date = java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy",AppLanguage.locale());
+            statsLine(habits,tr(R.string.ui_daily_record)+stats.busiestDay.format(date),shortTime(stats.forDay(stats.busiestDay)));
         }
-        listeningRanking(tr(R.string.ui_books_by_listening_time), stats.books,
-                tr(R.string.ui_no_listening_time_has_been_recorded_for_individual));
-
-        text(tr(R.string.ui_current_account), 21, true);
+        statsText(habits,tr(R.string.ui_listening_today_or_yesterday_keeps_the_streak_active),13,MUTED);
+        settingsGroup(R.string.ui_all_time);
+        listeningRanking(R.string.ui_books_by_listening_time,R.drawable.ic_shelf_book,stats.books,
+                R.string.ui_no_listening_time_has_been_recorded_for_individual);
+        listeningRanking(R.string.stats_favorite_stations,R.drawable.ic_radio,usage.stations,R.string.stats_no_radio);
+        settingsGroup(R.string.ui_current_account);
+        LinearLayout shelf = statsCard(R.string.ui_books_in_this_account,R.drawable.ic_shelf_library);
+        JSONArray saved = records("downloads");
+        java.util.Set<String> added = bookIds(records("added"));
+        java.util.Set<String> removed = bookIds(records("removed"));
+        TextView addedCount = statsText(shelf,tr(R.string.ui_added_on_this_device)+added.size(),15,INK);
+        statsText(shelf,tr(R.string.ui_saved_for_offline_listening)+saved.length(),15,INK);
+        TextView storage = statsText(shelf,tr(R.string.ui_downloaded_books_calculating_size),15,TEAL);
+        loadShelfStatistics(saved,added,removed,addedCount,storage);
+        statsText(shelf,tr(R.string.ui_books_in_opening_history)+records("recent").length(),15,INK);
         if (stats.averageSpeed > 0) {
             java.text.NumberFormat format = java.text.NumberFormat.getNumberInstance(AppLanguage.locale());
             format.setMaximumFractionDigits(2);
             String speed = format.format(stats.averageSpeed);
-            TextView average = text(tr(R.string.ui_average_playback_speed) + speed + "×", 16, false);
-            average.setContentDescription(tr(R.string.ui_average_playback_speed_2) + speed + tr(R.string.ui_of_normal_speed));
-            text(tr(R.string.ui_weighted_by_the_time_you_listened_at_each),
-                    14, false).setTextColor(MUTED);
-        } else {
-            text(tr(R.string.ui_no_playback_speed_data_yet), 15, false).setTextColor(MUTED);
-        }
-        listeningRanking(tr(R.string.ui_authors_by_listening_time), stats.authors,
-                tr(R.string.ui_no_listening_data_for_books_with_a_listed));
-        listeningRanking(tr(R.string.ui_narrators_by_listening_time), stats.narrators,
-                tr(R.string.ui_no_listening_data_for_books_with_a_listed_2));
-        text(tr(R.string.ui_books_in_this_account), 19, true);
-        JSONArray saved = records("downloads");
-        java.util.Set<String> added = bookIds(records("added"));
-        java.util.Set<String> removed = bookIds(records("removed"));
-        TextView addedCount = text(tr(R.string.ui_added_on_this_device) + added.size(), 16, false);
-        text(tr(R.string.ui_saved_for_offline_listening) + saved.length(), 16, false);
-        TextView storage = text(tr(R.string.ui_downloaded_books_calculating_size), 16, false);
-        loadShelfStatistics(saved, added, removed, addedCount, storage);
-        text(tr(R.string.ui_books_in_opening_history) + records("recent").length(), 16, false);
-        action(tr(R.string.ui_back_to_settings), false, this::settings);
+            TextView average = statsLine(shelf,tr(R.string.ui_average_playback_speed),speed + "×");
+            average.setContentDescription(tr(R.string.ui_average_playback_speed_2)+speed+tr(R.string.ui_of_normal_speed));
+            statsText(shelf,tr(R.string.ui_weighted_by_the_time_you_listened_at_each),13,MUTED);
+        } else statsText(shelf,tr(R.string.ui_no_playback_speed_data_yet),14,MUTED);
+        listeningRanking(R.string.ui_authors_by_listening_time,R.drawable.ic_account,stats.authors,
+                R.string.ui_no_listening_data_for_books_with_a_listed);
+        listeningRanking(R.string.ui_narrators_by_listening_time,R.drawable.ic_mic,stats.narrators,
+                R.string.ui_no_listening_data_for_books_with_a_listed_2);
         navigation();
     }
 
@@ -1793,18 +2141,16 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void listeningRanking(String label, List<ListeningHistory.RankedItem> ranking, String empty) {
-        text(label, 19, true);
-        if (ranking.isEmpty()) text(empty, 15, false).setTextColor(MUTED);
-        for (int i = 0; i < Math.min(5, ranking.size()); i++) {
-            ListeningHistory.RankedItem item = ranking.get(i);
-            listeningTime(item.label, item.millis);
+    private void listeningRanking(int title,int art,List<ListeningHistory.RankedItem> items,int empty) {
+        LinearLayout card = statsCard(title,art);
+        if (items.isEmpty()) statsText(card,tr(empty),14,MUTED);
+        for (int i=0;i<Math.min(5,items.size());i++) {
+            ListeningHistory.RankedItem item = items.get(i);
+            TextView value = statsLine(card,(i+1) + ". " + item.label,shortTime(item.millis));
+            value.setContentDescription(spokenTime(item.millis));
+            if (i == 0) value.setTextColor(TEAL);
+            statsBar(card).setProgress(Math.max(1,(int)(1000.0*item.millis/items.get(0).millis)));
         }
-    }
-
-    private void listeningTime(String label, long millis) {
-        TextView line = text(label + " · " + spokenTime(millis), 16, false);
-        line.setContentDescription(label + ". " + spokenTime(millis));
     }
 
     private String listeningDays(int days) {
@@ -1812,25 +2158,37 @@ public final class MainActivity extends Activity {
                 .formatMeasures(new android.icu.util.Measure(days, android.icu.util.MeasureUnit.DAY));
     }
 
-    private void showListeningWeek(ListeningHistory.Snapshot stats) {
+    private void showListeningWeek(LinearLayout card,ListeningHistory.Snapshot stats,MediaUsage.Snapshot usage) {
         long peak = 1;
-        for (int i = 0; i < 7; i++) peak = Math.max(peak, stats.forDay(stats.today.minusDays(i)));
-        Locale locale = AppLanguage.locale();
-        java.time.format.DateTimeFormatter shortDate = java.time.format.DateTimeFormatter.ofPattern("EEE, d MMM", locale);
-        java.time.format.DateTimeFormatter fullDate = java.time.format.DateTimeFormatter.ofPattern("EEEE, d MMMM", locale);
-        for (int i = 6; i >= 0; i--) {
+        long[] times = new long[7];
+        for (int i=0;i<7;i++) {
             java.time.LocalDate date = stats.today.minusDays(i);
-            long duration = stats.forDay(date);
-            String label = i == 0 ? tr(R.string.ui_today) : date.format(shortDate);
-            TextView value = text(label + " · " + spokenTime(duration), 15, false);
-            value.setContentDescription((i == 0 ? tr(R.string.ui_today_2) : "") + date.format(fullDate) + ". " + spokenTime(duration));
-            android.widget.ProgressBar bar = new android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-            bar.setMax(1000);
-            bar.setProgress(duration == 0 ? 0 : Math.max(1, (int) (1000.0 * duration / peak)));
-            bar.setProgressTintList(ColorStateList.valueOf(TEAL));
-            bar.setProgressBackgroundTintList(ColorStateList.valueOf(palette.border));
-            bar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            append(bar, 9);
+            times[i] = stats.forDay(date) + usage.sum(MediaUsage.TIME,date,1);
+            peak = Math.max(peak,times[i]);
+        }
+        Locale locale = AppLanguage.locale();
+        java.time.format.DateTimeFormatter day = java.time.format.DateTimeFormatter.ofPattern("EEE, d MMM",locale);
+        java.time.format.DateTimeFormatter full = java.time.format.DateTimeFormatter.ofPattern("EEEE, d MMMM",locale);
+        for (int i=6;i>=0;i--) {
+            java.time.LocalDate date = stats.today.minusDays(i);
+            LinearLayout line = row();
+            line.setBaselineAligned(false);
+            line.setPadding(0,dp(6),0,dp(6));
+            TextView label = styledText(i == 0 ? tr(R.string.ui_today) : date.format(day),14,false);
+            label.setTextColor(i == 0 ? TEAL : MUTED);
+            line.addView(label,new LinearLayout.LayoutParams(0,-2,1.1f));
+            LinearLayout track = new LinearLayout(this);
+            track.setGravity(Gravity.CENTER_VERTICAL);
+            track.setPaddingRelative(dp(6),0,dp(6),0);
+            line.addView(track,new LinearLayout.LayoutParams(0,-2,1.6f));
+            statsBar(track).setProgress(times[i]==0 ? 0 : Math.max(1,(int)(1000.0*times[i]/peak)));
+            TextView value = styledText(shortTime(times[i]),14,false);
+            value.setGravity(Gravity.END);
+            if (i==0) value.setTypeface(Typeface.DEFAULT_BOLD);
+            line.addView(value,new LinearLayout.LayoutParams(0,-2,1));
+            line.setContentDescription((i==0 ? tr(R.string.ui_today_2) : "") + date.format(full) + ". " + spokenTime(times[i]));
+            line.setScreenReaderFocusable(true);
+            card.addView(line,-1,-2);
         }
     }
 
@@ -1936,6 +2294,10 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (!radioPages.isEmpty() && RadioScreen.handles(requestCode)) {
+            radioPages.peek().onActivityResult(requestCode,resultCode,data);
+            return;
+        }
         if (requestCode != VOICE_REQUEST) return;
         EditText target = voiceTarget;
         Runnable submit = voiceSubmit;
@@ -2130,6 +2492,7 @@ public final class MainActivity extends Activity {
         selectedTab = 1;
         shelfTab = kind;
         screen(tr(R.string.ui_my_books), "");
+        if (!hasNetwork() && preferences.contains("address")) offerReconnect();
         LinearLayout tabs = row();
         for (int i = 0; i < 2; i++) {
             final int tab = i;
@@ -3365,9 +3728,12 @@ public final class MainActivity extends Activity {
                     offlineShell = true;
                     shelf(1);
                     message(tr(R.string.ui_no_internet_connection_you_can_listen_to_downloaded_2));
+                    offerReconnect();
                 }
                 networkWasAvailable = online;
             }
+            if (screenVisible && statsRefresh != null && android.os.SystemClock.elapsedRealtime() >= nextStatsRefresh)
+                statsRefresh.run();
             downloads.networkChanged(hasNetwork());
             updateDownloadProgress();
             updatePlayer();
@@ -3379,14 +3745,14 @@ public final class MainActivity extends Activity {
     private interface Result<T> { void accept(T value); }
 
     private <T> void request(String label, Job<T> job, Result<T> done) {
-        request(label, job, done, null);
+        request(label, job, done, null, false);
     }
 
-    private <T> void request(String label, Job<T> job, Result<T> done, Runnable customRetry) {
+    private <T> void request(String label, Job<T> job, Result<T> done, Runnable customRetry, boolean reconnecting) {
         if (busy) return;
         Runnable retry = customRetry != null ? customRetry : () -> request(label, job, done);
         if (!hasNetwork()) {
-            libraryFailure(null, retry);
+            libraryFailure(null, retry, reconnecting);
             return;
         }
         busy = true;
@@ -3408,7 +3774,7 @@ public final class MainActivity extends Activity {
                     if (ticket != generation) return;
                     busy = false;
                     if (root != current || isDestroyed()) return;
-                    libraryFailure(failure, retry);
+                    libraryFailure(failure, retry, reconnecting);
                 });
             }
         });
@@ -3419,6 +3785,10 @@ public final class MainActivity extends Activity {
     }
 
     private boolean handleBack() {
+        if (!radioPages.isEmpty()) {
+            closeRadioPage(false);
+            return true;
+        }
         if (tr(R.string.ui_app_icon_2).contentEquals(getTitle())) {
             appearanceSettings();
             return true;
@@ -3462,10 +3832,20 @@ public final class MainActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
+        if (!radioPages.isEmpty()) {
+            ArrayList<Bundle> savedPages = new ArrayList<>();
+            for (RadioScreen radio : radioPages) {
+                Bundle saved = new Bundle();
+                radio.saveState(saved);
+                savedPages.add(0,saved);
+            }
+            out.putParcelableArrayList("radioPage",savedPages);
+        }
         out.putString("account", recordKey("downloads"));
         out.putInt("tab", selectedTab);
         out.putInt("shelf", shelfTab);
         out.putString("settings", settingsPage);
+        out.putInt("statsPeriod",statsPeriod);
         out.putString("search", currentSearch);
         out.putString("query", libraryQuery == null ? libraryQueryText : libraryQuery.getText().toString());
         out.putInt("scroll", root != null && root.getChildAt(0) instanceof ScrollView
@@ -3575,11 +3955,27 @@ public final class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         screenVisible = true;
+        if (statsRefresh != null) statsRefresh.run();
+        if (!radioPages.isEmpty()) radioPages.peek().start();
+    }
+
+    private void showRadioTab(int tab) {
+        if (tab == 1) shelf(0);
+        else if (tab == 2) settings();
+        else home();
     }
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        if (intent.hasExtra("radioTab")) {
+            generation++;
+            busy = false;
+            int tab = intent.getIntExtra("radioTab",0);
+            intent.removeExtra("radioTab");
+            showRadioTab(tab);
+            return;
+        }
         if (intent.getBooleanExtra("showDownloads", false)) {
             generation++;
             busy = false;
@@ -3628,12 +4024,15 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStop() {
         screenVisible = false;
+        MediaUsage.flush();
+        if (!radioPages.isEmpty()) radioPages.peek().stop();
         if (!preferences.getBoolean("background", true)) playback.pausePlayback();
         playback.savePosition();
         super.onStop();
     }
 
     @Override protected void onDestroy() {
+        disposeRadioPages();
         generation++;
         handler.removeCallbacks(tick);
         handler.removeCallbacks(loadVisibleDetails);

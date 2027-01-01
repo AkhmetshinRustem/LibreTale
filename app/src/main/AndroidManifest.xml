@@ -10,6 +10,8 @@
         android:icon="@mipmap/launcher_trail"
         android:allowBackup="false" android:dataExtractionRules="@xml/data_extraction_rules"
         android:usesCleartextTraffic="false" android:supportsRtl="true">
+        <activity android:name=".RadioActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <service android:name=".RadioService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
         <activity android:name=".MainActivity" android:exported="true"
             android:enableOnBackInvokedCallback="true"
             android:launchMode="singleTop"

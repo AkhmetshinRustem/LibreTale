@@ -40,7 +40,7 @@ final class LkfDownload extends InputStream {
                 throw new IOException(tr(R.string.ui_the_server_returned_an_invalid_part_of_the));
             }
             byte[] next = new byte[(int) (end - start + 1)];
-            try (DataInputStream input = new DataInputStream(connection.getInputStream())) {
+            try (DataInputStream input = new DataInputStream(MediaUsage.book(connection.getInputStream()))) {
                 input.readFully(next);
             }
             chunk = next;

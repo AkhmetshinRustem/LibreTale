@@ -101,6 +101,17 @@ final class LibraryStore extends SQLiteOpenHelper {
         return new HashMap<>(metrics);
     }
 
+    void clearRadioMetrics() {
+        loadMetrics();
+        metrics.keySet().removeIf(key -> key.startsWith(MediaUsage.RADIO));
+        writer.execute(() -> {
+            try { getWritableDatabase().delete("listening","key LIKE ?",new String[]{MediaUsage.RADIO+"%"}); }
+            catch (android.database.sqlite.SQLiteException error) {
+                android.util.Log.w("LibreTale","Could not clear radio statistics");
+            }
+        });
+    }
+
     void updateMetrics(Map<String, Object> values) {
         loadMetrics();
         metrics.putAll(values);

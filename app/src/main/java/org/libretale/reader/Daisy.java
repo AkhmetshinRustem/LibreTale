@@ -206,7 +206,7 @@ final class Daisy {
             return;
         }
         HttpURLConnection connection = audioConnection(url);
-        try (InputStream input = connection.getInputStream()) {
+        try (InputStream input = MediaUsage.book(connection.getInputStream())) {
             byte[] bytes = new byte[32768];
             int count;
             long total = 0;
@@ -244,7 +244,7 @@ final class Daisy {
         HttpURLConnection connection = audioConnection(url, "bytes=0-262143");
         if (connection.getResponseCode() == 200) {
             try {
-                return new java.io.FilterInputStream(connection.getInputStream()) {
+                return new java.io.FilterInputStream(MediaUsage.book(connection.getInputStream())) {
                     @Override public void close() throws IOException {
                         try { super.close(); }
                         finally { connection.disconnect(); }
@@ -277,7 +277,7 @@ final class Daisy {
                     || mime.toLowerCase(java.util.Locale.ROOT).contains("mpegurl"))) continue;
             try {
                 HttpURLConnection connection = resourceConnection(resource(uri), null, false);
-                try (InputStream input = connection.getInputStream()) {
+                try (InputStream input = MediaUsage.book(connection.getInputStream())) {
                     byte[] bytes = new byte[524289];
                     int length = 0;
                     while (length < bytes.length) {
@@ -368,7 +368,7 @@ final class Daisy {
             if (status >= 300 && status < 400) {
                 throw new RequestFailure(R.string.ui_the_server_redirected_the_request_enter_the_final, false);
             }
-            try (InputStream input = status >= 400 ? connection.getErrorStream() : connection.getInputStream()) {
+            try (InputStream input = status >= 400 ? connection.getErrorStream() : MediaUsage.book(connection.getInputStream())) {
                 if (input == null) throw responseFailure(operation, status);
                 DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
                 factory.setNamespaceAware(true);

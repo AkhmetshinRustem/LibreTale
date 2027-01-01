@@ -10,6 +10,7 @@ public final class ReaderApplication extends Application {
     @Override public void onCreate() {
         super.onCreate();
         AppLanguage.initialize(this);
+        MediaUsage.init(this);
     }
 
     PlaybackEngine playback() {
