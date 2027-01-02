@@ -67,12 +67,21 @@ public final class MainActivity extends Activity {
     private android.widget.ProgressBar downloadProgress;
     private Button fragmentButton;
     private boolean offlineShell;
-    private boolean networkWasAvailable;
+    private boolean networkWasAvailable, checkingSession, offlineHome;
+    private String loginFailure="", displayedFailure="";
+    private LinearLayout connectionNotice;
+    private TextView connectionText;
     private boolean screenVisible;
     private final java.util.ArrayDeque<RadioScreen> radioPages = new java.util.ArrayDeque<>();
     private int selectedTab;
     private int shelfTab;
-    private LinearLayout root;
+    private LinearLayout root, shell, tabBar, radioBar;
+    private Button radioTitle, radioStop;
+    private String footerStyle;
+    private final Runnable radioChanged = () -> {
+        updateRadioBar();
+        if (!radioPages.isEmpty()) radioPages.peek().refreshPlayback();
+    };
     private final ExecutorService shelfWorker = Executors.newSingleThreadExecutor();
     private java.util.concurrent.Future<?> visibleBookList;
     private android.widget.ListView returnableBookList;
@@ -115,7 +124,6 @@ public final class MainActivity extends Activity {
     private LinearLayout page;
     private TextView status;
     private Button statusAction, reconnectAction;
-    private boolean hasReconnectButton;
     private SharedPreferences preferences;
     private Daisy library;
     private SeekBar scrubber;
@@ -155,8 +163,9 @@ public final class MainActivity extends Activity {
         networkWasAvailable = hasNetwork();
         offlineShell = preferences.contains("address") || records("downloads").length() > 0 || !networkWasAvailable;
         if (state != null && state.containsKey("radioPage")) {
-            settings();
             ArrayList<Bundle> savedPages = state.getParcelableArrayList("radioPage");
+            if (savedPages!=null && !savedPages.isEmpty() && savedPages.get(0).getInt("mode")==RadioScreen.PLAYER) home();
+            else settings();
             if (savedPages != null) {
                 for (Bundle saved : savedPages) openRadioSettingsPage(saved.getInt("mode"),saved);
             }
@@ -174,7 +183,10 @@ public final class MainActivity extends Activity {
         }
         else if (savedLogin.accounts().isEmpty()) loginScreen();
         else accountsScreen();
-        if (getIntent().hasExtra("radioTab")) showRadioTab(getIntent().getIntExtra("radioTab",0));
+        if (getIntent().getBooleanExtra("showRadio",false)) {
+            getIntent().removeExtra("showRadio");
+            openRadio(false);
+        }
         if (getIntent().getBooleanExtra("showDownloads", false)) shelf(1);
         if (playback.notifications.shouldResume(getIntent())) resumeFromNotification();
         playback.refreshNotification();
@@ -211,6 +223,10 @@ public final class MainActivity extends Activity {
         if (libraryQuery != null) libraryQueryText = libraryQuery.getText().toString();
         libraryQuery = null;
         playerDetailsRequest = null;
+        connectionNotice=null;
+        connectionText=null;
+        displayedFailure="";
+        offlineHome=false;
         miniControlsMounted = false;
         miniPlayer = null;
         miniTitle = null;
@@ -220,16 +236,23 @@ public final class MainActivity extends Activity {
         applyPalette();
         textScale = scalePercent("font_scale", FONT_SCALE_MIN, FONT_SCALE_MAX) / 100f;
         interfaceScale = scalePercent("interface_scale", INTERFACE_SCALE_MIN, INTERFACE_SCALE_MAX) / 100f;
+        if (shell == null) {
+            shell = new LinearLayout(this);
+            shell.setOrientation(LinearLayout.VERTICAL);
+            shell.setOnApplyWindowInsetsListener((view,insets) -> {
+                android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars()
+                        | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                view.setPadding(bars.left,bars.top,bars.right,bars.bottom);
+                return WindowInsets.CONSUMED;
+            });
+            setContentView(shell);
+        }
+        if (root!=null) shell.removeView(root);
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackground(pageBackground(palette, 0));
         if (!title.isEmpty()) root.setAccessibilityPaneTitle(title);
-        root.setOnApplyWindowInsetsListener((view, insets) -> {
-            android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()
-                    | WindowInsets.Type.ime());
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
-            return WindowInsets.CONSUMED;
-        });
+        shell.addView(root,0,new LinearLayout.LayoutParams(-1,0,1));
+        prepareFooter();
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setOnScrollChangeListener((view, x, y, oldX, oldY) -> scheduleVisibleDetails());
@@ -238,20 +261,18 @@ public final class MainActivity extends Activity {
         page.setPadding(dp(14), dp(8), dp(14), dp(8));
         scroll.addView(page);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        setContentView(root);
         android.view.WindowInsetsController bars = getWindow().getInsetsController();
         if (bars != null) {
             int lightBars = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
                     | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
             bars.setSystemBarsAppearance(palette.light ? lightBars : 0, lightBars);
         }
-        root.requestApplyInsets();
+        shell.requestApplyInsets();
         setTitle(title);
         if (!title.isEmpty()) screenHeading(title);
         if (!subtitle.isEmpty()) text(subtitle, 16, false).setTextColor(MUTED);
         status = text("", 17, false);
         reconnectAction = null;
-        hasReconnectButton = false;
         statusAction = null;
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         status.setVisibility(View.GONE);
@@ -554,7 +575,7 @@ public final class MainActivity extends Activity {
     }
 
     private void offerReconnect() {
-        if (hasReconnectButton || reconnectAction != null) return;
+        if (reconnectAction != null) return;
         reconnectAction = button(tr(R.string.ui_retry_connection),true,this::reconnect);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1,-2);
         params.bottomMargin = dp(4);
@@ -570,6 +591,7 @@ public final class MainActivity extends Activity {
             page.removeView(statusAction);
             statusAction = null;
         }
+        if (connectionNotice!=null && !value.isEmpty()) connectionNotice.setVisibility(View.GONE);
         status.setVisibility(value.isEmpty() ? View.GONE : View.VISIBLE);
         status.setText(value);
     }
@@ -604,6 +626,7 @@ public final class MainActivity extends Activity {
             if (detail == null || detail.isEmpty()) detail = tr(R.string.ui_could_not_load_data_check_the_address_and);
             retry = null;
         }
+        if (reconnecting && preferences.contains("address") && hasNetwork()) loginFailure=detail;
         message(detail);
         if (reconnecting && label == R.string.ui_retry) retry = null;
         if (reconnecting || library != null || preferences.contains("address")) offerReconnect();
@@ -695,6 +718,7 @@ public final class MainActivity extends Activity {
                 savedLogin.activate(account);
                 resetPlayerForAccount();
                 library = null;
+                loginFailure="";
                 resetBookDetails();
                 offlineShell = true;
                 shelf(1);
@@ -727,6 +751,7 @@ public final class MainActivity extends Activity {
         request(tr(R.string.ui_connecting_to_the_library), () -> {
             Daisy client = new Daisy(server);
             client.login(username, secret);
+            client.enableRecovery(savedLogin,server,username);
             return client;
         }, client -> {
             try {
@@ -738,6 +763,8 @@ public final class MainActivity extends Activity {
             }
             if (switching) resetPlayerForAccount();
             library = client;
+            loginFailure="";
+            if (reconnectAction!=null || connectionNotice!=null) message("");
             downloads.connect(recordKey("downloads"), client);
             resetBookDetails();
             catalogAddress = server;
@@ -751,9 +778,6 @@ public final class MainActivity extends Activity {
             else if (getIntent().getBooleanExtra("showDownloads", false)) {
                 getIntent().removeExtra("showDownloads");
                 shelf(1);
-            } else if (getIntent().hasExtra("radioTab")) {
-                showRadioTab(getIntent().getIntExtra("radioTab",0));
-                getIntent().removeExtra("radioTab");
             } else if (!radioPages.isEmpty()) restoreScreen = null;
             else if (!showingPlayer && !restoreConnectedScreen()) home();
         }, retry, !save && account == null);
@@ -763,9 +787,9 @@ public final class MainActivity extends Activity {
         if (!onlineLibrary()) {
             selectedTab = 0;
             offlineShell = true;
-            screen(tr(R.string.ui_library), tr(R.string.ui_connect_to_the_internet_to_open_the_catalog));
-            action(tr(R.string.ui_retry_connection), true, this::reconnect);
-            hasReconnectButton = true;
+            screen(tr(R.string.ui_library), "");
+            offlineHome=true;
+            mountConnectionNotice();
             radioLink();
             action(tr(R.string.ui_open_downloaded_books), false, () -> shelf(1));
             navigation();
@@ -773,6 +797,7 @@ public final class MainActivity extends Activity {
         }
         selectedTab = 0;
         screen(tr(R.string.ui_library), "");
+        mountConnectionNotice();
         if (library.canSearch() || library.canBrowse() || library.isLogos()) searchBar();
         if (library.canBrowse() || library.isLogos()) {
             homeLink(R.string.ui_catalog, R.drawable.ic_shelf_library, this::openCatalog);
@@ -846,6 +871,57 @@ public final class MainActivity extends Activity {
         return rule;
     }
 
+    private void mountConnectionNotice() {
+        connectionNotice=new LinearLayout(this);
+        connectionNotice.setOrientation(LinearLayout.VERTICAL);
+        connectionNotice.setPadding(dp(12),dp(8),dp(12),dp(10));
+        GradientDrawable card=panel(CARD,12);
+        card.setStroke(dp(palette.contrast?2:1),palette.contrast?palette.border:TEAL);
+        connectionNotice.setBackground(card);
+        connectionText=statsText(connectionNotice,"",15,INK);
+        connectionText.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        Button retry=button(tr(R.string.ui_retry_connection),true,this::reconnect);
+        retry.setCompoundDrawablesRelative(tintedIcon(R.drawable.ic_radio_refresh,palette.onAccent,20),null,null,null);
+        retry.setCompoundDrawablePadding(dp(10));
+        LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,-2);
+        params.topMargin=dp(6);
+        connectionNotice.addView(retry,params);
+        append(connectionNotice,10);
+        updateConnectionNotice(hasNetwork());
+    }
+
+    private void updateConnectionNotice(boolean online) {
+        if (connectionNotice==null)return;
+        String problem=loginFailure;
+        int error=library==null?0:library.connectionError();
+        if (!online && selectedTab==0 && !preferences.contains("address"))problem=tr(R.string.ui_connect_to_the_internet_to_open_the_catalog);
+        else if (!online)problem=tr(selectedTab==1 ? R.string.ui_no_internet_connection_you_can_listen_to_downloaded_2
+                : R.string.ui_no_internet_connection_you_can_listen_to_downloaded);
+        else if (error!=0)problem=tr(error);
+        else if (offlineHome && problem.isEmpty())problem=tr(R.string.library_not_connected);
+        if (!displayedFailure.isEmpty() && displayedFailure.contentEquals(status.getText()) && problem.isEmpty())
+            message("");
+        displayedFailure=problem;
+        if (!problem.contentEquals(connectionText.getText()))connectionText.setText(problem);
+        connectionNotice.setVisibility(problem.isEmpty() || status.getVisibility()==View.VISIBLE ? View.GONE:View.VISIBLE);
+    }
+
+    private void maintainLibrary(boolean online) {
+        Daisy current=library;
+        if (!online || current==null || checkingSession || busy || RadioService.url.isEmpty()
+                || !current.idleFor(4*60_000L))return;
+        checkingSession=true;
+        worker.execute(() -> {
+            try {
+                if (current.idleFor(4*60_000L))current.checkSession();
+            } catch(Exception ignored) {
+                // Daisy remembers the failure for the library and shelf until a successful request.
+            } finally {
+                handler.post(() -> checkingSession=false);
+            }
+        });
+    }
+
     private void reconnect() {
         if (busy) return;
         if (!hasNetwork()) {
@@ -884,23 +960,77 @@ public final class MainActivity extends Activity {
         root.addView(miniPlayer);
         miniControlsMounted = true;
         updateMiniPlayer(playback.prepared && playback.player.isPlaying());
-        Runnable[] actions = {this::home, () -> shelf(0), this::settings};
-        root.addView(tabs(this,palette,selectedTab,this::dp,textScale,index -> {
-            if (index == 2 && !radioPages.isEmpty()) {
-                closeRadioPage(true);
-                return;
-            }
-            if (selectedTab != index || !isRootScreen()) {
-                generation++;
-                busy = false;
-                actions[index].run();
-            }
-        }));
     }
 
-    static LinearLayout tabs(android.app.Activity host, ReaderTheme theme, int selected,
-            java.util.function.IntUnaryOperator dp, float font, java.util.function.IntConsumer select) {
-        LinearLayout bar = new LinearLayout(host);
+    private void chooseTab(int index) {
+        if (!radioPages.isEmpty() && index==selectedTab && isRootScreen()) {
+            closeRadioPage(true);
+            return;
+        }
+        if (!radioPages.isEmpty() || selectedTab!=index || !isRootScreen()) {
+            generation++;
+            busy=false;
+            showRadioTab(index);
+        }
+    }
+
+    private void markTab(int index) {
+        for (int i=0;i<tabBar.getChildCount();i++) {
+            View tab=tabBar.getChildAt(i);
+            if (tab.isSelected()!=(i==index)) tab.setSelected(i==index);
+        }
+    }
+
+    private void prepareFooter() {
+        String style=palette.paper+":"+palette.accent+":"+palette.contrast+":"+textScale+":"+interfaceScale
+                +":"+preferences.getBoolean("bold_text",false)+":"+AppLanguage.locale();
+        if (!style.equals(footerStyle)) {
+            footerStyle=style;
+            shell.setBackground(pageBackground(palette,0));
+            if (radioBar!=null) shell.removeView(radioBar);
+            radioBar=row();
+            radioBar.setPadding(dp(6),dp(4),dp(6),dp(4));
+            GradientDrawable bg=panel(CARD,10);
+            bg.setStroke(dp(2),TEAL);
+            radioBar.setBackground(bg);
+            radioTitle=button("",false,() -> openRadio(false));
+            radioTitle.setBackground(surface(CARD));
+            radioTitle.setCompoundDrawablesRelative(tintedIcon(R.drawable.ic_radio,TEAL,22),null,null,null);
+            radioTitle.setCompoundDrawablePadding(dp(10));
+            radioTitle.setSingleLine(false);
+            radioTitle.setMaxLines(3);
+            radioTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            radioTitle.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            radioBar.addView(radioTitle,new LinearLayout.LayoutParams(0,-2,1));
+            radioStop=icon("■",tr(R.string.radio_stop),true,() -> stopService(new Intent(this,RadioService.class)));
+            radioStop.setTooltipText(tr(R.string.radio_stop));
+            radioBar.addView(radioStop);
+            LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(-1,-2);
+            rp.setMargins(dp(10),dp(3),dp(10),dp(3));
+            shell.addView(radioBar,1,rp);
+            if (tabBar==null) {
+                tabBar=new LinearLayout(this);
+                shell.addView(tabBar,-1,-2);
+            }
+            styleTabs(this,tabBar,palette,this::dp,textScale,this::chooseTab);
+        }
+        markTab(selectedTab);
+        updateRadioBar();
+    }
+
+    private void updateRadioBar() {
+        if (radioBar==null)return;
+        boolean live=!RadioService.url.isEmpty();
+        radioBar.setVisibility(live?View.VISIBLE:View.GONE);
+        if (live) {
+            String label=RadioService.name+"\n"+RadioService.status;
+            if (!label.contentEquals(radioTitle.getText()))radioTitle.setText(label);
+        }
+        if (miniControlsMounted) updateMiniPlayer(playback.prepared && playback.player.isPlaying());
+    }
+
+    private static void styleTabs(android.app.Activity host,LinearLayout bar,ReaderTheme theme,
+            java.util.function.IntUnaryOperator dp,float font,java.util.function.IntConsumer select) {
         bar.setBaselineAligned(false);
         int x = dp.applyAsInt(6), y = dp.applyAsInt(3), gap = dp.applyAsInt(2);
         bar.setPadding(x,y,x,y);
@@ -909,31 +1039,29 @@ public final class MainActivity extends Activity {
         int[] icons = {R.drawable.ic_shelf_library,R.drawable.ic_shelf_book,R.drawable.ic_shelf_settings};
         for (int i=0;i<names.length;i++) {
             int index = i;
-            boolean active = selected == i;
-            int color = active ? theme.accent : theme.muted;
-            Button tab = new Button(host);
+            int[][] states={{android.R.attr.state_selected},{}};
+            ColorStateList colors=new ColorStateList(states,new int[]{theme.accent,theme.muted});
+            Button tab = i<bar.getChildCount()?(Button)bar.getChildAt(i):new Button(host);
             tab.setAllCaps(false);
             tab.setText(tr(names[i]));
-            tab.setSelected(active);
             tab.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
             tab.setMinWidth(0);
             tab.setMinimumWidth(0);
             tab.setHyphenationFrequency(android.text.Layout.HYPHENATION_FREQUENCY_NONE);
             tab.setIncludeFontPadding(false);
-            if (host.getSharedPreferences("reader",0).getBoolean("bold_text",false))
-                tab.setTypeface(Typeface.DEFAULT_BOLD);
+            tab.setTypeface(host.getSharedPreferences("reader",0).getBoolean("bold_text",false)?Typeface.DEFAULT_BOLD:Typeface.DEFAULT);
             tab.setMinHeight(Math.max(dp.applyAsInt(48),Math.round(48*host.getResources().getDisplayMetrics().density)));
             tab.setPadding(gap,dp.applyAsInt(4),gap,dp.applyAsInt(4));
             tab.setTextSize(12*font);
-            tab.setTextColor(color);
+            tab.setTextColor(colors);
             tab.setCompoundDrawablePadding(y);
             android.graphics.drawable.Drawable icon = host.getDrawable(icons[i]).mutate();
-            icon.setTint(color);
+            icon.setTintList(colors);
             icon.setBounds(0,0,dp.applyAsInt(20),dp.applyAsInt(20));
             tab.setCompoundDrawables(null,icon,null,null);
             GradientDrawable bg = new GradientDrawable();
-            bg.setColor(active ? theme.surface : theme.paper);
-            if (active && theme.contrast) bg.setStroke(dp.applyAsInt(2),theme.accent);
+            bg.setColor(new ColorStateList(states,new int[]{theme.surface,theme.paper}));
+            if (theme.contrast) bg.setStroke(dp.applyAsInt(2),new ColorStateList(states,new int[]{theme.accent,0}));
             bg.setCornerRadius(dp.applyAsInt(7));
             tab.setBackgroundTintList(null);
             tab.setBackground(new android.graphics.drawable.RippleDrawable(
@@ -943,14 +1071,14 @@ public final class MainActivity extends Activity {
             tab.setOnClickListener(v -> select.accept(index));
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0,-1,1);
             params.setMargins(gap,0,gap,0);
-            bar.addView(tab,params);
+            if (tab.getParent()==null) bar.addView(tab,params);
+            else tab.setLayoutParams(params);
         }
-        return bar;
     }
 
     private void updateMiniPlayer(boolean playing) {
         if (!miniControlsMounted) return;
-        boolean open = playback.tracks != null && !playback.tracks.isEmpty();
+        boolean open = RadioService.url.isEmpty() && playback.tracks != null && !playback.tracks.isEmpty();
         int visibility = open ? View.VISIBLE : View.GONE;
         if (miniPlayer.getVisibility() != visibility) miniPlayer.setVisibility(visibility);
         if (open && !playback.bookTitle.contentEquals(miniTitle.getText())) {
@@ -1498,28 +1626,37 @@ public final class MainActivity extends Activity {
                         preview.addView(bookRow(book, BookFacts.UNKNOWN, () -> openBook(book, true)));
                     }
                 });
-            } catch (Exception ignored) {
+            } catch (Exception error) {
+                handler.post(() -> {
+                    if (library==client && ticket==generation && preview.isAttachedToWindow())
+                        updateConnectionNotice(hasNetwork());
+                });
             }
         });
     }
 
     private void openRadio(boolean manage) {
         if (manage) openRadioSettingsPage(RadioScreen.SETTINGS,null);
-        else startActivity(new Intent(this,RadioActivity.class).addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION));
+        else {
+            if (!radioPages.isEmpty() && radioPages.peek().mode==RadioScreen.PLAYER) return;
+            closeRadioPage(true);
+            openRadioSettingsPage(RadioScreen.PLAYER,null);
+        }
     }
 
     // Only the content above the player and tab bar changes. Keep the previous
     // view attached so Back restores its scroll position and existing controls.
     void openRadioSettingsPage(int mode,Bundle state) {
         RadioScreen previous = radioPages.peek();
-        if (previous == null ? mode != RadioScreen.SETTINGS
+        if (previous == null ? mode != RadioScreen.SETTINGS && mode != RadioScreen.PLAYER
                 : previous.mode == RadioScreen.CHECK || mode == RadioScreen.SETTINGS || previous.mode == mode) return;
         RadioScreen next = new RadioScreen(this,mode,state,previous);
         if (previous != null) previous.stop();
-        View content = previous == null ? root.getChildAt(0) : previous.content();
+        View content = previous == null ? root : previous.content();
         content.setVisibility(View.GONE);
         radioPages.push(next);
-        root.addView(next.content(),1,new LinearLayout.LayoutParams(-1,0,1));
+        shell.addView(next.content(),1,new LinearLayout.LayoutParams(-1,0,1));
+        markTab(mode==RadioScreen.PLAYER ? 0 : 2);
         if (screenVisible) next.start();
     }
 
@@ -1531,11 +1668,14 @@ public final class MainActivity extends Activity {
         do {
             RadioScreen removed = radioPages.pop();
             removed.dispose();
-            root.removeView(removed.content());
+            shell.removeView(removed.content());
         } while (allPages && !radioPages.isEmpty());
         RadioScreen previous = radioPages.peek();
         if (previous == null) {
-            root.getChildAt(0).setVisibility(View.VISIBLE);
+            root.setVisibility(View.VISIBLE);
+            markTab(selectedTab);
+            if (offlineHome && onlineLibrary()) home();
+            else updateConnectionNotice(hasNetwork());
         } else {
             previous.content().setVisibility(View.VISIBLE);
             if (current.mode == RadioScreen.STATIONS) previous.syncCatalog(current);
@@ -1544,7 +1684,11 @@ public final class MainActivity extends Activity {
     }
 
     private void disposeRadioPages() {
-        while (!radioPages.isEmpty()) radioPages.pop().dispose();
+        while (!radioPages.isEmpty()) {
+            RadioScreen old=radioPages.pop();
+            old.dispose();
+            shell.removeView(old.content());
+        }
     }
 
     private void settingsGroup(int title) {
@@ -1595,20 +1739,72 @@ public final class MainActivity extends Activity {
         message(tr(R.string.ui_downloading));
         worker.execute(() -> {
             int result;
+            android.net.Uri downloaded=null;
             try {
-                release.download(getApplicationContext(),percent -> handler.post(() -> {
+                downloaded=release.download(getApplicationContext(),percent -> handler.post(() -> {
                     if (root==owner && !isDestroyed()) message(tr(R.string.apk_progress,percent));
                 }));
                 result = R.string.apk_ready;
             } catch (SecurityException error) { result = R.string.apk_invalid; }
             catch (Exception error) { result = R.string.update_failed; }
             int label = result;
+            android.net.Uri saved=downloaded;
             handler.post(() -> {
                 updatingApp = false;
+                if (saved!=null) {
+                    preferences.edit().putInt("update_from",BuildConfig.VERSION_CODE).putString("update_uri",saved.toString())
+                            .putString("update_version",release.version)
+                            .putBoolean("prompt_install",true).apply();
+                    if (!isDestroyed() && root==owner) message("");
+                    offerInstall();
+                    return;
+                }
                 if (root == owner && !isDestroyed()) message(tr(label));
                 else android.widget.Toast.makeText(getApplicationContext(),tr(label),android.widget.Toast.LENGTH_LONG).show();
             });
         });
+    }
+
+    private static final int INSTALL_SOURCE=83;
+
+    private void offerInstall() {
+        if (preferences.getInt("update_from",BuildConfig.VERSION_CODE)!=BuildConfig.VERSION_CODE) {
+            preferences.edit().remove("update_uri").remove("update_version").remove("update_from").remove("prompt_install").apply();
+            return;
+        }
+        if (!screenVisible || isFinishing() || isDestroyed() || !preferences.getBoolean("prompt_install",false)) return;
+        preferences.edit().remove("prompt_install").apply();
+        String version=preferences.getString("update_version","");
+        if (version.isEmpty() || BuildConfig.VERSION_NAME.equals(version))return;
+        dialog().setTitle("LibreTale "+version).setMessage(tr(R.string.apk_ready))
+                .setPositiveButton(tr(R.string.apk_install),(d,i)->installUpdate(true))
+                .setNegativeButton(tr(R.string.apk_later),null).show();
+    }
+
+    private void installUpdate(boolean requestAccess) {
+        try {
+            android.net.Uri uri=android.net.Uri.parse(preferences.getString("update_uri",""));
+            if (!"content".equals(uri.getScheme()) || !"media".equals(uri.getAuthority()))
+                throw new IllegalStateException();
+            if (!getPackageManager().canRequestPackageInstalls()) {
+                if (requestAccess) {
+                    startActivityForResult(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            android.net.Uri.parse("package:"+getPackageName())),INSTALL_SOURCE);
+                } else {
+                    dialog().setTitle(tr(R.string.apk_install)).setMessage(tr(R.string.apk_no_access))
+                            .setPositiveButton(tr(R.string.ui_close),null).show();
+                }
+                return;
+            }
+            Intent installer=new Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(uri,"application/vnd.android.package-archive")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(installer);
+        } catch (RuntimeException unavailable) {
+            preferences.edit().remove("update_uri").remove("update_version").remove("update_from").apply();
+            dialog().setTitle(tr(R.string.apk_install)).setMessage(tr(R.string.apk_install_failed))
+                    .setPositiveButton(tr(R.string.ui_close),null).show();
+        }
     }
 
     private NearbySync nearby() { return ((ReaderApplication)getApplication()).sync(); }
@@ -1807,6 +2003,12 @@ public final class MainActivity extends Activity {
         settingsEntry(R.string.sync_devices,R.drawable.ic_radio_refresh,this::syncSettings);
         settingsGroup(R.string.settings_info);
         settingsEntry(R.string.check_update,R.drawable.ic_download,this::checkUpdates);
+        if (preferences.getInt("update_from",-1)==BuildConfig.VERSION_CODE && preferences.contains("update_uri")) {
+            Button install=action(tr(R.string.apk_install)+" LibreTale "+preferences.getString("update_version",""),true,
+                    () -> installUpdate(true));
+            install.setCompoundDrawablePadding(dp(10));
+            install.setCompoundDrawablesRelative(tintedIcon(R.drawable.ic_download,palette.onAccent,20),null,null,null);
+        }
         settingsEntry(R.string.ui_statistics,R.drawable.ic_statistics,this::statistics);
         settingsEntry(R.string.ui_license_and_book_rights,R.drawable.ic_shelf_book,this::licenses);
         settingsEntry(R.string.about_app,R.drawable.ic_info,this::about);
@@ -2534,6 +2736,7 @@ public final class MainActivity extends Activity {
     private void forgetLogin() {
         String shelf = recordKey("downloads");
         savedLogin.forget();
+        loginFailure="";
         generation++;
         busy = false;
         closePlayer();
@@ -2633,6 +2836,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode==INSTALL_SOURCE) { installUpdate(false); return; }
         if (requestCode==ReaderSync.CREATE || requestCode==ReaderSync.OPEN) {
             if (resultCode==RESULT_OK && data!=null && data.getData()!=null)
                 mergeDocument(data.getData(),requestCode==ReaderSync.CREATE);
@@ -2836,7 +3040,7 @@ public final class MainActivity extends Activity {
         selectedTab = 1;
         shelfTab = kind;
         screen(tr(R.string.ui_my_books), "");
-        if (!hasNetwork() && preferences.contains("address")) offerReconnect();
+        mountConnectionNotice();
         LinearLayout tabs = row();
         for (int i = 0; i < 2; i++) {
             final int tab = i;
@@ -4069,21 +4273,22 @@ public final class MainActivity extends Activity {
 
     private final Runnable tick = new Runnable() {
         @Override public void run() {
-            if (screenVisible && isRootScreen() && (selectedTab == 0 || (selectedTab == 1 && shelfTab == 0))) {
-                boolean online = hasNetwork();
-                if (!online && networkWasAvailable) {
+            boolean online=hasNetwork();
+            maintainLibrary(online);
+            if (screenVisible && radioPages.isEmpty() && isRootScreen()) {
+                if (!online && networkWasAvailable && selectedTab==1 && shelfTab==0) {
                     generation++;
-                    busy = false;
-                    offlineShell = true;
+                    busy=false;
+                    offlineShell=true;
                     shelf(1);
-                    message(tr(R.string.ui_no_internet_connection_you_can_listen_to_downloaded_2));
-                    offerReconnect();
                 }
-                networkWasAvailable = online;
+                if (online && !networkWasAvailable && offlineHome && library!=null)home();
+                updateConnectionNotice(online);
+                networkWasAvailable=online;
             }
             if (screenVisible && statsRefresh != null && android.os.SystemClock.elapsedRealtime() >= nextStatsRefresh)
                 statsRefresh.run();
-            downloads.networkChanged(hasNetwork());
+            downloads.networkChanged(online);
             updateDownloadProgress();
             updatePlayer();
             handler.postDelayed(this, 1000);
@@ -4306,8 +4511,11 @@ public final class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         screenVisible = true;
+        offerInstall();
+        RadioService.changed=radioChanged;
+        updateRadioBar();
         nearby().attach(syncUi);
-        if ("sync".equals(settingsPage)) syncSettings();
+        if (radioPages.isEmpty() && "sync".equals(settingsPage)) syncSettings();
         if (statsRefresh != null) statsRefresh.run();
         if (!radioPages.isEmpty()) radioPages.peek().start();
     }
@@ -4321,12 +4529,9 @@ public final class MainActivity extends Activity {
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (intent.hasExtra("radioTab")) {
-            generation++;
-            busy = false;
-            int tab = intent.getIntExtra("radioTab",0);
-            intent.removeExtra("radioTab");
-            showRadioTab(tab);
+        if (intent.getBooleanExtra("showRadio",false)) {
+            intent.removeExtra("showRadio");
+            openRadio(false);
             return;
         }
         if (intent.getBooleanExtra("showDownloads", false)) {
@@ -4377,6 +4582,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStop() {
         screenVisible = false;
+        if (RadioService.changed==radioChanged) RadioService.changed=null;
         nearby().detach(syncUi);
         if (pairPrompt!=null) pairPrompt.dismiss();
         MediaUsage.flush();

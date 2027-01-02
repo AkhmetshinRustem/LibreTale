@@ -19,8 +19,10 @@ LibreTale is an open-source Android audiobook player for readers who have an acc
 - **Audiobooks.** The sleep timer fades out over the last 15 seconds. Optional volume leveling reduces loud fragments. Silence skipping shortens pauses of at least three seconds. Both options start off and require a downloaded or fully cached fragment that Android can decode.
 - **Statistics.** Browse monthly and yearly summaries. Wi-Fi and mobile data are shown separately for books and radio from version 0.16.0. Earlier data remains unclassified.
 - **Storage.** Review downloads, temporary audio and free space. Clear caches without deleting downloaded books. Automatic removal of offline copies after all fragments finish is off by default.
-- **Updates.** Check GitHub for a newer release, read the changes and save the APK to Downloads. LibreTale checks the package, version and signing certificate before saving.
+- **Updates.** Check GitHub for a newer release, read the changes and save the APK to Downloads. LibreTale checks the package, version and signing certificate before saving. Choose Install to open the Android installer, or Later to install from Settings.
 - **Device sync.** Create a shared file in a cloud folder, then select it on each device in turn to merge positions for the same library account and favorite stations. The latest changes win. Keep this file private. It contains readable identifiers and excludes passwords and audio.
+
+The radio mini-player stays above the shared bottom tabs while you browse. Tap the station to return to radio. During playback, LibreTale checks an idle library session after four minutes and can renew it with the active saved account.
 
 ### Automatic device sync
 

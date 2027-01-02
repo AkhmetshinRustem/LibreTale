@@ -72,7 +72,7 @@ final class AppUpdate {
         return http;
     }
 
-    void download(Context app,java.util.function.IntConsumer progress) throws Exception {
+    Uri download(Context app,java.util.function.IntConsumer progress) throws Exception {
         File file = File.createTempFile("upgrade-",".apk",app.getCacheDir());
         try {
             MessageDigest sha = MessageDigest.getInstance("SHA-256");
@@ -120,6 +120,7 @@ final class AppUpdate {
                 resolver.delete(uri,null,null);
                 throw error;
             }
+            return uri;
         } finally { file.delete(); }
     }
 }

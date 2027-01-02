@@ -646,7 +646,11 @@
     <string name="apk_download">Download APK · %1$s</string>
     <string name="update_failed">Could not check or download the update. Check your connection and try again.</string>
     <string name="apk_progress">Downloading APK · %1$d%%</string>
-    <string name="apk_ready">Verified APK saved to Downloads. Open it to install.</string>
+    <string name="apk_install">Install</string>
+    <string name="apk_later">Later</string>
+    <string name="apk_no_access">Installation is not allowed. The APK is still in Downloads.</string>
+    <string name="apk_install_failed">Android could not open the installer. Open the APK in Downloads or download it again.</string>
+    <string name="apk_ready">The verified update is in Downloads. Install now? Android may ask you to allow installation from this source.</string>
     <string name="apk_invalid">The APK failed verification. Check that you use the official release build.</string>
     <string name="sync_devices">Device sync</string>
     <string name="sync_help">Create a shared file in your cloud drive on the first device. On each device, select Sync with file and choose the same document. Sync one device at a time and wait for the cloud drive to finish uploading.</string>
@@ -697,4 +701,5 @@
     <string name="near_remove">Unpair</string>
     <string name="near_forget">Stop sharing with this device? Previously transferred data will be kept.</string>
     <string name="near_hint">Tap a device to unpair it.</string>
+    <string name="library_not_connected">Library disconnected. Radio and downloaded books remain available.</string>
 </resources>

@@ -144,8 +144,8 @@ public final class RadioService extends Service {
     private void update(int message) {
         status = message == R.string.radio_live && !song.isEmpty() ? song
                 : message == R.string.reconnecting_radio ? tr(message,attempts,5) : tr(message);
-        Intent open = new Intent(this, RadioActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        PendingIntent show = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE);
+        Intent open = new Intent(this, MainActivity.class).putExtra("showRadio",true).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent show = PendingIntent.getActivity(this, 7310, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, RadioService.class), PendingIntent.FLAG_IMMUTABLE);
         Notification notification = new Notification.Builder(this, "radio").setSmallIcon(R.drawable.ic_notification_reading)
                 .setContentTitle(name).setContentText(status).setContentIntent(show).setOngoing(true)

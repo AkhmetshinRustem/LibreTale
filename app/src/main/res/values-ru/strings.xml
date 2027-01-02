@@ -643,7 +643,11 @@
     <string name="apk_download">Скачать APK · %1$s</string>
     <string name="update_failed">Не удалось проверить или загрузить обновление. Проверьте подключение и повторите попытку.</string>
     <string name="apk_progress">Загрузка APK · %1$d%%</string>
-    <string name="apk_ready">Проверенный APK сохранён в «Загрузках». Откройте его для установки.</string>
+    <string name="apk_install">Установить</string>
+    <string name="apk_later">Позже</string>
+    <string name="apk_no_access">Установка не разрешена. APK остался в «Загрузках».</string>
+    <string name="apk_install_failed">Не удалось открыть установщик Android. Откройте APK в «Загрузках» или скачайте его заново.</string>
+    <string name="apk_ready">Обновление проверено и сохранено в «Загрузках». Установить сейчас? Android может запросить разрешение на установку из этого источника.</string>
     <string name="apk_invalid">APK не прошёл проверку. Убедитесь, что у вас установлена официальная версия.</string>
     <string name="sync_devices">Синхронизация устройств</string>
     <string name="sync_help">На первом устройстве создайте файл в облачном хранилище. Затем на каждом устройстве нажимайте «Синхронизировать с файлом» и выбирайте тот же документ. Синхронизируйте устройства по очереди, дожидаясь загрузки файла в облако.</string>
@@ -693,4 +697,5 @@
     <string name="near_remove">Разорвать связь</string>
     <string name="near_forget">Прекратить обмен с устройством? Ранее полученные данные сохранятся.</string>
     <string name="near_hint">Нажмите на устройство, чтобы разорвать связь.</string>
+    <string name="library_not_connected">Нет подключения к библиотеке. Радио и загруженные книги доступны отдельно.</string>
 </resources>

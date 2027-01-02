@@ -69,7 +69,6 @@ final class RadioScreen extends ContextWrapper {
     private final Runnable checkChanged = this::showCheck;
     private EditText search;
     private ListView list;
-    private final Runnable refresh = this::player;
     private int request;
     private Set<String> manuallyHidden;
     private Set<String> favorites;
@@ -796,14 +795,12 @@ final class RadioScreen extends ContextWrapper {
         showCheck();
         if (dashboard) page.postDelayed(clockTick,1000);
         if (manage) return;
-        RadioService.changed = refresh;
         player();
     }
 
     void stop() {
         page.removeCallbacks(clockTick);
         if (RadioCheck.listener == checkChanged) RadioCheck.listener = null;
-        if (RadioService.changed == refresh) RadioService.changed = null;
     }
 
     private void startCheck() {
@@ -916,6 +913,8 @@ final class RadioScreen extends ContextWrapper {
         failed.setEnabled(errors > 0 && RadioCheck.hasDetails());
     }
 
+    void refreshPlayback() { if (!manage && !disposed) player(); }
+
     private void player() {
         boolean live = !RadioService.url.isEmpty();
         if (live) {
@@ -930,7 +929,7 @@ final class RadioScreen extends ContextWrapper {
             control.setTooltipText(action);
             control.setTag(action);
         }
-        ((View)now.getParent()).setVisibility(lastUrl.isEmpty() ? View.GONE : View.VISIBLE);
+        ((View)now.getParent()).setVisibility(live || lastUrl.isEmpty() ? View.GONE : View.VISIBLE);
         adapter.notifyDataSetChanged();
     }
 

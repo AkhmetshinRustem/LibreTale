@@ -57,18 +57,42 @@ final class Daisy {
         }
     }
 
+    private volatile long lastContact;
+    private volatile int connectionError;
+    private volatile int session;
+    private long nextRenewal;
+    private SavedLogin logins;
+    private String server,username;
+
+    void enableRecovery(SavedLogin saved,String address,String user) {
+        server=address;
+        username=user;
+        lastContact=android.os.SystemClock.elapsedRealtime();
+        logins=saved;
+    }
+
+    int connectionError() { return connectionError; }
+
+    boolean idleFor(long millis) {
+        return android.os.SystemClock.elapsedRealtime()-lastContact>=millis;
+    }
+
+    void checkSession() throws Exception {
+        call("getServiceAttributes","");
+    }
+
     void login(String name, String password) throws Exception {
-        Document response = call("logOn", tag("username", name) + tag("password", password));
+        Document response = send("logOn", tag("username", name) + tag("password", password));
         if (!confirmed(response, "logOn")) {
             throw new IOException(tr(R.string.ui_the_server_rejected_the_sign_in_check_your));
         }
-        Document service = call("getServiceAttributes", "");
+        Document service = send("getServiceAttributes", "");
         List<Element> methods = elements(first(service, "supportedContentSelectionMethods"), "method");
         browse = methods.isEmpty() || methods.stream().anyMatch(method -> "BROWSE".equals(value(method)));
         newBooks = methods.isEmpty() || methods.stream().anyMatch(method -> "OUT_OF_BAND".equals(value(method)));
         search = truth(value(first(service, "supportsSearch")));
         back = truth(value(first(service, "supportsServerSideBack")));
-        call("setReadingSystemAttributes", "<d:readingSystemAttributes><d:manufacturer>LibreTale</d:manufacturer>"
+        send("setReadingSystemAttributes", "<d:readingSystemAttributes><d:manufacturer>LibreTale</d:manufacturer>"
                 + "<d:model>Android</d:model><d:version>" + BuildConfig.VERSION_NAME + "</d:version><d:config>"
                 + "<d:supportsMultipleSelections>false</d:supportsMultipleSelections>"
                 + "<d:preferredUILanguage>" + xml(AppLanguage.locale().getLanguage()) + "</d:preferredUILanguage>"
@@ -345,7 +369,58 @@ final class Daisy {
         throw new IOException(tr(R.string.ui_the_server_redirected_the_audio_too_many_times));
     }
 
+    private synchronized void renew(int previous,RequestFailure expired) throws Exception {
+        if (previous!=session)return;
+        long now=android.os.SystemClock.elapsedRealtime();
+        if (logins==null || now<nextRenewal)throw expired;
+        nextRenewal=now+60000;
+        for (SavedLogin.Account account:logins.accounts()) {
+            if (!server.equals(account.address) || !username.equals(account.name) || !logins.active(account))continue;
+            String secret;
+            try { secret=logins.password(account); }
+            catch(Exception unavailable) { throw expired; }
+            if (secret.isEmpty() || !logins.active(account))throw expired;
+            login(username,secret);
+            session++;
+            return;
+        }
+        throw expired;
+    }
+
     private Document call(String operation, String arguments) throws Exception {
+        int previous=session;
+        try {
+            Document result;
+            try {
+                result=send(operation,arguments);
+            } catch(RequestFailure expired) {
+                if (expired.messageResource!=R.string.ui_the_session_expired_sign_in_again
+                        || !operation.startsWith("get"))throw expired;
+                renew(previous,expired);
+                result=send(operation,arguments);
+            }
+            connectionError=0;
+            return result;
+        } catch(RequestFailure error) {
+            if(error.retryable || error.messageResource==R.string.ui_the_session_expired_sign_in_again
+                    || error.messageResource==R.string.ui_the_server_rejected_the_sign_in_check_your)
+                connectionError=error.messageResource;
+            throw error;
+        } catch(java.net.SocketTimeoutException error) {
+            connectionError=R.string.ui_the_library_did_not_respond_in_time;
+            throw error;
+        } catch(java.net.UnknownHostException error) {
+            connectionError=R.string.ui_the_library_address_could_not_be_found;
+            throw error;
+        } catch(javax.net.ssl.SSLException error) {
+            connectionError=R.string.ui_secure_connection_error;
+            throw error;
+        } finally {
+            lastContact=android.os.SystemClock.elapsedRealtime();
+        }
+    }
+
+    private Document send(String operation, String arguments) throws Exception {
         String soap = "<s:Envelope xmlns:s='http://schemas.xmlsoap.org/soap/envelope/' xmlns:d='"
                 + NS + "'><s:Body><d:" + operation + ">" + arguments + "</d:" + operation + "></s:Body></s:Envelope>";
         byte[] body = soap.getBytes(StandardCharsets.UTF_8);
