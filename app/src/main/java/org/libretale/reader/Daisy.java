@@ -73,8 +73,8 @@ final class Daisy {
 
     int connectionError() { return connectionError; }
 
-    boolean idleFor(long millis) {
-        return android.os.SystemClock.elapsedRealtime()-lastContact>=millis;
+    long untilIdle(long millis) {
+        return Math.max(0L,millis-(android.os.SystemClock.elapsedRealtime()-lastContact));
     }
 
     void checkSession() throws Exception {
@@ -327,7 +327,7 @@ final class Daisy {
         for (int hop = 0; hop < 6; hop++) {
             HttpURLConnection connection = (HttpURLConnection) url.openConnection();
             boolean handedOff = false;
-            try {
+            try (LibraryCookies scope = new LibraryCookies()) {
                 connection.setInstanceFollowRedirects(false);
                 connection.setConnectTimeout(12000);
                 connection.setReadTimeout(12000);
@@ -380,6 +380,7 @@ final class Daisy {
             try { secret=logins.password(account); }
             catch(Exception unavailable) { throw expired; }
             if (secret.isEmpty() || !logins.active(account))throw expired;
+            cookies.getCookieStore().removeAll();
             login(username,secret);
             session++;
             return;
@@ -425,7 +426,7 @@ final class Daisy {
                 + NS + "'><s:Body><d:" + operation + ">" + arguments + "</d:" + operation + "></s:Body></s:Envelope>";
         byte[] body = soap.getBytes(StandardCharsets.UTF_8);
         HttpURLConnection connection = (HttpURLConnection) endpoint.openConnection();
-        try {
+        try (LibraryCookies scope = new LibraryCookies()) {
             connection.setConnectTimeout(15000);
             connection.setReadTimeout(20000);
             connection.setInstanceFollowRedirects(false);

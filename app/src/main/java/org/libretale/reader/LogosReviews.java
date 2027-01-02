@@ -129,7 +129,7 @@ final class LogosReviews {
 
     private String exchange(URL address, String body, int redirects) throws Exception {
         HttpURLConnection connection = (HttpURLConnection) address.openConnection();
-        try {
+        try (LibraryCookies scope = new LibraryCookies()) {
             connection.setConnectTimeout(8000);
             connection.setReadTimeout(8000);
             connection.setInstanceFollowRedirects(false);

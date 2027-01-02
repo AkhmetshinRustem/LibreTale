@@ -67,7 +67,8 @@ public final class MainActivity extends Activity {
     private android.widget.ProgressBar downloadProgress;
     private Button fragmentButton;
     private boolean offlineShell;
-    private boolean networkWasAvailable, checkingSession, offlineHome;
+    private boolean networkWasAvailable, offlineHome;
+    private int loginAttempt;
     private String loginFailure="", displayedFailure="";
     private LinearLayout connectionNotice;
     private TextView connectionText;
@@ -717,7 +718,9 @@ public final class MainActivity extends Activity {
             try {
                 savedLogin.activate(account);
                 resetPlayerForAccount();
+                loginAttempt++;
                 library = null;
+                ((ReaderApplication)getApplication()).useLibrary(null);
                 loginFailure="";
                 resetBookDetails();
                 offlineShell = true;
@@ -748,12 +751,21 @@ public final class MainActivity extends Activity {
                          Runnable retry) {
         boolean switching = !server.equals(preferences.getString("address", ""))
                 || !username.equals(preferences.getString("name", ""));
+        if (busy) return;
+        int attempt=++loginAttempt;
+        int pageTicket=generation;
+        LinearLayout owner=root;
+        boolean restoring=!save && account==null && !switching;
         request(tr(R.string.ui_connecting_to_the_library), () -> {
             Daisy client = new Daisy(server);
             client.login(username, secret);
             client.enableRecovery(savedLogin,server,username);
             return client;
         }, client -> {
+            if (attempt!=loginAttempt || isDestroyed()) return;
+            boolean moved=pageTicket!=generation || owner!=root;
+            if (moved && (!restoring || !server.equals(preferences.getString("address",""))
+                    || !username.equals(preferences.getString("name","")))) return;
             try {
                 if (save) savedLogin.save(server, username, secret);
                 else if (account != null) savedLogin.activate(account);
@@ -763,14 +775,22 @@ public final class MainActivity extends Activity {
             }
             if (switching) resetPlayerForAccount();
             library = client;
+            ((ReaderApplication)getApplication()).useLibrary(client);
+            if (playback.source!=null && recordKey("playback").equals(playback.listeningAccount))
+                playback.source=client;
             loginFailure="";
-            if (reconnectAction!=null || connectionNotice!=null) message("");
+            if (!moved && (reconnectAction!=null || connectionNotice!=null)) message("");
             downloads.connect(recordKey("downloads"), client);
             resetBookDetails();
             catalogAddress = server;
             if (client.isLogos()) {
                 logosLogin = username;
                 logosPassword = secret;
+            }
+            if (moved) {
+                if (!busy && radioPages.isEmpty() && offlineHome) home();
+                else updateConnectionNotice(hasNetwork());
+                return;
             }
             if (passwordField != null) passwordField.setText("");
             passwordField = null;
@@ -780,7 +800,7 @@ public final class MainActivity extends Activity {
                 shelf(1);
             } else if (!radioPages.isEmpty()) restoreScreen = null;
             else if (!showingPlayer && !restoreConnectedScreen()) home();
-        }, retry, !save && account == null);
+        }, retry, restoring);
     }
 
     private void home() {
@@ -904,22 +924,6 @@ public final class MainActivity extends Activity {
         displayedFailure=problem;
         if (!problem.contentEquals(connectionText.getText()))connectionText.setText(problem);
         connectionNotice.setVisibility(problem.isEmpty() || status.getVisibility()==View.VISIBLE ? View.GONE:View.VISIBLE);
-    }
-
-    private void maintainLibrary(boolean online) {
-        Daisy current=library;
-        if (!online || current==null || checkingSession || busy || RadioService.url.isEmpty()
-                || !current.idleFor(4*60_000L))return;
-        checkingSession=true;
-        worker.execute(() -> {
-            try {
-                if (current.idleFor(4*60_000L))current.checkSession();
-            } catch(Exception ignored) {
-                // Daisy remembers the failure for the library and shelf until a successful request.
-            } finally {
-                handler.post(() -> checkingSession=false);
-            }
-        });
     }
 
     private void reconnect() {
@@ -2738,6 +2742,8 @@ public final class MainActivity extends Activity {
 
     private void forgetLogin() {
         String shelf = recordKey("downloads");
+        loginAttempt++;
+        ((ReaderApplication)getApplication()).useLibrary(null);
         savedLogin.forget();
         loginFailure="";
         generation++;
@@ -4277,7 +4283,6 @@ public final class MainActivity extends Activity {
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             boolean online=hasNetwork();
-            maintainLibrary(online);
             if (screenVisible && radioPages.isEmpty() && isRootScreen()) {
                 if (!online && networkWasAvailable && selectedTab==1 && shelfTab==0) {
                     generation++;
@@ -4320,9 +4325,14 @@ public final class MainActivity extends Activity {
             try {
                 T data = job.run();
                 handler.post(() -> {
-                    if (ticket != generation) return;
+                    if (isDestroyed()) return;
+                    if (ticket != generation || root != current) {
+                        // A successful sign-in belongs to the account, not the screen that started it.
+                        if (ticket==generation) busy=false;
+                        if (reconnecting) done.accept(data);
+                        return;
+                    }
                     busy = false;
-                    if (root != current || isDestroyed()) return;
                     message("");
                     done.accept(data);
                 });

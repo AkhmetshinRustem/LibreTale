@@ -22,7 +22,7 @@ LibreTale is an open-source Android audiobook player for readers who have an acc
 - **Updates.** Check GitHub for a newer release, read the changes and save the APK to Downloads. LibreTale checks the package, version and signing certificate before saving. Choose Install to open the Android installer, or Later to install from Settings.
 - **Device sync.** Create a shared file in a cloud folder, then select it on each device in turn to merge positions for the same library account and favorite stations. The latest changes win. Keep this file private. It contains readable identifiers and excludes passwords and audio.
 
-The radio mini-player stays above the shared bottom tabs while you browse. Tap the station to return to radio. During playback, LibreTale checks an idle library session after four minutes and can renew it with the active saved account.
+The radio mini-player stays above the shared bottom tabs while you browse. Tap the station to return to radio. Library sessions are isolated from radio playback. While the app is in use or playing audio in the background, LibreTale checks an idle session after four minutes and can renew it with the active saved account.
 
 ### Automatic device sync
 
