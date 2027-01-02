@@ -3677,9 +3677,10 @@ public final class MainActivity extends Activity {
         rememberFacts(catalogKey(id), new BookFacts(cached.duration > 0 ? cached.duration : playback.trackDuration(), size));
         playback.track = Math.min(audio.size() - 1, Math.max(0, playback.savedTrack()));
         int position = Math.max(0, playback.savedPosition());
-        playerScreen();
+        // The first player render already checks whether this book can be downloaded.
         playback.source = library;
         playback.catalogKey = catalogKey(id);
+        playerScreen();
         boolean play = id.equals(resumeBookId) || (!id.equals(restorePlayerId) && preferences.getBoolean("auto_play", true));
         restorePlayerId = null;
         resumeBookId = null;
@@ -3708,6 +3709,11 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private boolean canStartDownload() {
+        return playback.source != null && playback.tracks != null && !playback.tracks.isEmpty()
+                && playback.tracks.get(0).url != null;
+    }
+
     private void toggleDownload() {
         String id = playback.activeId;
         String shelf = recordKey("downloads");
@@ -3722,7 +3728,7 @@ public final class MainActivity extends Activity {
                 queuedDownloadMenu(waiting);
                 return;
             }
-            if (playback.source == null || playback.tracks.get(0).url == null) {
+            if (!canStartDownload()) {
                 message(tr(R.string.ui_open_the_book_from_the_catalog_to_download));
                 return;
             }
@@ -4538,7 +4544,7 @@ public final class MainActivity extends Activity {
         downloadButton.setContentDescription(downloaded ? tr(R.string.ui_delete_downloaded_book)
                 : active ? tr(R.string.ui_show_download_progress) : waiting ? tr(R.string.ui_book_queued_download_actions) : tr(R.string.ui_download_book));
         downloadButton.setStateDescription(active ? tr(R.string.ui_downloading_2) : waiting ? tr(R.string.ui_waiting_to_download) : null);
-        downloadButton.setEnabled(downloaded || (playback.source != null && playback.tracks.get(0).url != null));
+        downloadButton.setEnabled(downloaded || active || waiting || canStartDownload());
     }
 
     private void fragmentPicker() {
