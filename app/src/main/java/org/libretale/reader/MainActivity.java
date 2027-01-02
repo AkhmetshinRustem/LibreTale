@@ -939,11 +939,20 @@ public final class MainActivity extends Activity {
         loginScreen();
     }
 
+    private LinearLayout miniPlayerFrame() {
+        LinearLayout frame = row();
+        frame.setPadding(dp(6), dp(4), dp(6), dp(4));
+        GradientDrawable background = panel(CARD, 10);
+        background.setStroke(dp(2), TEAL);
+        frame.setBackground(background);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.setMargins(dp(10), dp(3), dp(10), dp(3));
+        frame.setLayoutParams(params);
+        return frame;
+    }
+
     private void navigation() {
-        miniPlayer = row();
-        miniPlayer.setPadding(dp(6), dp(2), dp(6), dp(2));
-        miniPlayer.setBackground(panel(CARD, 0));
-        miniPlayer.setElevation(palette.contrast ? 0 : dp(2));
+        miniPlayer = miniPlayerFrame();
         miniTitle = button("", false, this::playerScreen);
         miniTitle.setSingleLine(false);
         miniTitle.setMaxLines(2);
@@ -988,11 +997,7 @@ public final class MainActivity extends Activity {
             footerStyle=style;
             shell.setBackground(pageBackground(palette,0));
             if (radioBar!=null) shell.removeView(radioBar);
-            radioBar=row();
-            radioBar.setPadding(dp(6),dp(4),dp(6),dp(4));
-            GradientDrawable bg=panel(CARD,10);
-            bg.setStroke(dp(2),TEAL);
-            radioBar.setBackground(bg);
+            radioBar=miniPlayerFrame();
             radioTitle=button("",false,() -> openRadio(false));
             radioTitle.setBackground(surface(CARD));
             radioTitle.setCompoundDrawablesRelative(tintedIcon(R.drawable.ic_radio,TEAL,22),null,null,null);
@@ -1005,9 +1010,7 @@ public final class MainActivity extends Activity {
             radioStop=icon("■",tr(R.string.radio_stop),true,() -> stopService(new Intent(this,RadioService.class)));
             radioStop.setTooltipText(tr(R.string.radio_stop));
             radioBar.addView(radioStop);
-            LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(-1,-2);
-            rp.setMargins(dp(10),dp(3),dp(10),dp(3));
-            shell.addView(radioBar,1,rp);
+            shell.addView(radioBar,1);
             if (tabBar==null) {
                 tabBar=new LinearLayout(this);
                 shell.addView(tabBar,-1,-2);
