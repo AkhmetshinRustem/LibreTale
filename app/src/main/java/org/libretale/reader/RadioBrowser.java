@@ -69,7 +69,10 @@ final class RadioBrowser {
     static synchronized void invalidate() { generation++; cache.clear(); }
 
     static Map<String,String> details(RadioCatalog.Station station) throws IOException {
-        String stream = station.values[4], uuid = station.uuid;
+        return details(station.uuid,station.values[4],station.values[0]);
+    }
+
+    static Map<String,String> details(String uuid,String stream,String name) throws IOException {
         String key = uuid.isEmpty() ? stream : uuid;
         int ticket;
         synchronized (RadioBrowser.class) {
@@ -78,7 +81,7 @@ final class RadioBrowser {
             if (entry != null && System.nanoTime() - entry.time < REFRESH_MS*1_000_000L) return entry.data;
         }
         String path = uuid.isEmpty() ? "stations/search?nameExact=true&limit=500&name="
-                + URLEncoder.encode(station.values[0],"UTF-8") : "stations/byuuid/" + uuid;
+                + URLEncoder.encode(name,"UTF-8") : "stations/byuuid/" + uuid;
         Map<String,String> result = RadioMirrors.get(path,9000,input -> readDetails(input,uuid,stream));
         synchronized (RadioBrowser.class) {
             if (ticket == generation) cache.put(key,new Entry(result));
@@ -95,7 +98,34 @@ final class RadioBrowser {
         }
     }
 
+    static List<Map<String,String>> variants(RadioCatalog.Station station) throws IOException {
+        String path = "stations/search?nameExact=true&hidebroken=true&limit=100&name="
+                + URLEncoder.encode(station.values[0],"UTF-8");
+        return RadioMirrors.get(path,9000,input -> {
+            List<Map<String,String>> rows = new ArrayList<>();
+            Set<String> urls = new HashSet<>();
+            for (Map<String,String> row : readRows(input)) {
+                String url = row.getOrDefault("url_resolved","");
+                if (!station.values[0].equalsIgnoreCase(row.get("name")) || !station.values[1].equalsIgnoreCase(row.get("countrycode"))
+                        || !url.startsWith("https://") || !urls.add(url) || url.length()>2048) continue;
+                try {
+                    URL parsed = new URL(url);
+                    if (parsed.getUserInfo()==null && !parsed.getHost().isEmpty()) rows.add(row);
+                } catch (MalformedURLException ignored) {}
+            }
+            return rows;
+        });
+    }
+
     static Map<String,String> readDetails(InputStream input,String uuid,String stream) throws IOException {
+        for (Map<String,String> info : readRows(input))
+            if (uuid.isEmpty() ? stream.equals(info.get("url_resolved")) || stream.equals(info.get("url"))
+                    : uuid.equalsIgnoreCase(info.get("stationuuid"))) return info;
+        return Collections.emptyMap();
+    }
+
+    private static List<Map<String,String>> readRows(InputStream input) throws IOException {
+            List<Map<String,String>> rows = new ArrayList<>();
             try (JsonReader reader = new JsonReader(new InputStreamReader(input,StandardCharsets.UTF_8))) {
                 reader.beginArray();
                 while (reader.hasNext()) {
@@ -111,11 +141,10 @@ final class RadioBrowser {
                         else reader.skipValue();
                     }
                     reader.endObject();
-                    if (uuid.isEmpty() ? stream.equals(info.get("url_resolved")) || stream.equals(info.get("url"))
-                            : uuid.equalsIgnoreCase(info.get("stationuuid"))) return info;
+                    rows.add(info);
                 }
             }
-            return Collections.emptyMap();
+            return rows;
     }
 
     private static List<RadioCatalog.Station> fetch(RadioCatalog catalog, String query) throws IOException {
@@ -166,7 +195,8 @@ final class RadioBrowser {
                 }
                 String genre = genres.isEmpty() ? "Variety" : String.join(", ", genres);
                 try {
-                    stations.add(catalog.new Station(new String[]{name,country,genre,language,url},tags,uuid));
+                    RadioCatalog.Station row = catalog.new Station(new String[]{name,country,genre,language,url},tags,uuid);
+                    stations.add(row);
                 } catch (IOException invalidStation) {
                     // A malformed station should not invalidate the rest of the directory.
                 }

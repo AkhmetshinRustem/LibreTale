@@ -195,7 +195,8 @@ final class RadioCatalog {
                         if (uuid == null) uuid = original[1];
                     }
                 }
-                result.add(new Station(fields,tags == null ? "" : tags,uuid == null ? "" : uuid));
+                Station station = new Station(fields,tags == null ? "" : tags,uuid == null ? "" : uuid);
+                result.add(station);
             }
             reader.endArray();
         return result;

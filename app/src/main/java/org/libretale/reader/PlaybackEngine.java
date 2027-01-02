@@ -92,6 +92,81 @@ final class PlaybackEngine {
     final MediaSession mediaSession;
     float speed = 1;
     long sleepDeadline;
+    private boolean ducked;
+    private float gain = 1f;
+    private AudioAnalysis analysis;
+    private java.util.concurrent.Future<?> analysisTask;
+    File playingFile;
+
+    void audioOptionsChanged() {
+        if (analysisTask != null) analysisTask.cancel(true);
+        analysis = null;
+        if (playingFile != null && player != null) analyse(player,playingFile);
+    }
+
+    private void analyse(MediaPlayer owner,File file) {
+        playingFile = file;
+        if (!preferences.getBoolean("level_audio",false) && !preferences.getBoolean("skip_quiet",false)) return;
+        analysisTask = AudioAnalysis.start(file,result -> handler.post(() -> {
+            if (player == owner && playingFile == file) analysis = result;
+        }));
+    }
+
+    void applyVolume() { if (prepared) adjustAudio(); }
+
+    private void adjustAudio() {
+        if (!prepared || player == null) return;
+        float target = analysis != null && preferences.getBoolean("level_audio",false) ? analysis.gain : 1f;
+        gain += (target-gain)*0.25f;
+        float fade = sleepDeadline == 0 ? 1f : Math.max(0f,Math.min(1f,
+                (sleepDeadline-android.os.SystemClock.elapsedRealtime())/15000f));
+        float volume = gain*fade*(ducked ? 0.25f : 1f);
+        player.setVolume(volume,volume);
+        if (analysis != null && player.isPlaying() && preferences.getBoolean("skip_quiet",false)) {
+            int pos = player.getCurrentPosition();
+            for (int[] gap : analysis.gaps) {
+                if (gap[0] > pos) break;
+                if (pos < gap[1]-300) {
+                    player.seekTo(gap[1],MediaPlayer.SEEK_CLOSEST);
+                    break;
+                }
+            }
+        }
+    }
+
+    private boolean removeFinishedCopy() {
+        if (!preferences.getBoolean("auto_delete_finished",false)
+                || tracks.get(track).file == null || listeningAccount == null || !listeningAccount.startsWith("playback/")) return false;
+        String scope = "downloads/" + listeningAccount.substring("playback/".length());
+        org.json.JSONArray books = store.records(scope);
+        for (int i=0;i<books.length();i++) {
+            org.json.JSONObject book = books.optJSONObject(i);
+            if (book == null || !book.optString("id").equals(activeId)) continue;
+            String folder = book.optString("directory");
+            File dir = new File(context.getFilesDir(),"audio-"+folder);
+            if (!folder.matches("[a-fA-F0-9-]{36}") || !dir.equals(tracks.get(track).file.getParentFile())) return false;
+            String progressKey = "finished/"+folder;
+            java.util.Set<String> completed = new java.util.HashSet<>(preferences.getStringSet(progressKey,
+                    java.util.Collections.emptySet()));
+            completed.add(String.valueOf(track));
+            preferences.edit().putStringSet(progressKey,completed).apply();
+            if (track != tracks.size()-1 || completed.size()!=tracks.size()) return false;
+            preferences.edit().remove(progressKey).apply();
+            String id = activeId;
+            pausePlayback();
+            release();
+            tracks = null;
+            activeId = null;
+            notifications.select(null);
+            mediaSession.setActive(false);
+            store.update(scope,id,null,Integer.MAX_VALUE,ok -> {
+                if (ok) audioWorker.execute(() -> DownloadQueue.purge(dir));
+            });
+            updatePlayer();
+            return true;
+        }
+        return false;
+    }
     static final class Track {
         final URL url;
         final boolean lkf;
@@ -145,9 +220,11 @@ final class PlaybackEngine {
                         resumeAfterFocus = true;
                         updatePlayer();
                     } else if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK && prepared) {
-                        player.setVolume(0.25f, 0.25f);
+                        ducked = true;
+                        adjustAudio();
                     } else if (change == AudioManager.AUDIOFOCUS_GAIN && prepared) {
-                        player.setVolume(1f, 1f);
+                        ducked = false;
+                        adjustAudio();
                         if (resumeAfterFocus) {
                             resumeAfterFocus = false;
                             startPlayback();
@@ -183,6 +260,7 @@ final class PlaybackEngine {
         if (play) showPlaybackNotification();
         Daisy client = source;
         if (selected.file != null) {
+            analyse(next,selected.file);
             prepareStream(next, () -> next.setDataSource(selected.file.getAbsolutePath()), start, play);
             return;
         }
@@ -250,6 +328,7 @@ final class PlaybackEngine {
         void completed(File file) {
             if (player != target) return;
             complete = file;
+            analyse(target,file);
             if (!opened || rejected) openComplete();
         }
 
@@ -317,6 +396,7 @@ final class PlaybackEngine {
             });
             next.setOnCompletionListener(done -> {
                 if (player != done) return;
+                if (removeFinishedCopy()) return;
                 if (track + 1 < tracks.size() && preferences.getBoolean("auto_next", true)) selectTrack(track + 1, true);
                 else {
                     seek(0);
@@ -381,6 +461,8 @@ final class PlaybackEngine {
             player.seekTo(Math.max(0, position - rewind));
         }
         setPauseTime(0);
+        ducked = false;
+        adjustAudio();
         player.start();
         prefetchNext();
         listeningSince = android.os.SystemClock.elapsedRealtime();
@@ -430,6 +512,7 @@ final class PlaybackEngine {
             player.pause();
             savePosition();
             setPauseTime(System.currentTimeMillis());
+            ((ReaderApplication)context.getApplicationContext()).syncChanged();
         }
         audioManager.abandonAudioFocusRequest(audioFocus);
         stopPlaybackNotification();
@@ -499,6 +582,8 @@ final class PlaybackEngine {
 
     private void writePosition(int position, long millis) {
         java.util.Map<String, Object> values = new java.util.HashMap<>();
+        if (track != savedTrack() || position != store.getLong(bookKey + "/position",-1) || (millis == 0 && position == 0 && store.getLong(bookKey + "/pausedAt",0) != 0))
+            values.put(bookKey + "/updated",System.currentTimeMillis());
         values.put(bookKey + "/track", track);
         values.put(bookKey + "/position", position);
         values.put(bookKey + "/pausedAt", millis);
@@ -517,6 +602,11 @@ final class PlaybackEngine {
     }
 
     private void release(boolean keepForeground) {
+        if (analysisTask != null) analysisTask.cancel(true);
+        analysis = null;
+        playingFile = null;
+        gain = 1f;
+        ducked = false;
         recordListening(true);
         initialPosition = -1;
         resumeAfterFocus = false;
@@ -560,6 +650,7 @@ final class PlaybackEngine {
             if (sleepDeadline != 0 && android.os.SystemClock.elapsedRealtime() >= sleepDeadline) {
                 sleepDeadline = 0;
                 pausePlayback();
+                applyVolume();
                 message(tr(R.string.ui_the_sleep_timer_stopped_playback));
             }
             if (listeningSince >= 0 && android.os.SystemClock.elapsedRealtime() - listeningSince >= 10_000) {
@@ -567,7 +658,9 @@ final class PlaybackEngine {
                 recordListening(!playing);
                 savePosition();
             }
-            handler.postDelayed(this, 1000);
+            if (prepared && (analysis != null || sleepDeadline != 0 || gain < 0.999f)) adjustAudio();
+            handler.postDelayed(this, sleepDeadline != 0 && sleepDeadline-android.os.SystemClock.elapsedRealtime() < 16000
+                    ? 150 : analysis != null ? 300 : 1000);
         }
     };
 

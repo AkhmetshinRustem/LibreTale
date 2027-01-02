@@ -206,6 +206,7 @@ public final class MainActivity extends Activity {
         catalogBack = null;
         currentCatalog = null;
         currentSearch = "";
+        if ("sync".equals(settingsPage) && !drawingSync) nearby().cancelPair();
         settingsPage = "";
         if (libraryQuery != null) libraryQueryText = libraryQuery.getText().toString();
         libraryQuery = null;
@@ -868,6 +869,7 @@ public final class MainActivity extends Activity {
         miniPlayer.setBackground(panel(CARD, 0));
         miniPlayer.setElevation(palette.contrast ? 0 : dp(2));
         miniTitle = button("", false, this::playerScreen);
+        miniTitle.setSingleLine(false);
         miniTitle.setMaxLines(2);
         miniTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
         miniTitle.setTextSize(fontSize(13));
@@ -913,7 +915,10 @@ public final class MainActivity extends Activity {
             tab.setAllCaps(false);
             tab.setText(tr(names[i]));
             tab.setSelected(active);
-            tab.setGravity(Gravity.CENTER);
+            tab.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+            tab.setMinWidth(0);
+            tab.setMinimumWidth(0);
+            tab.setHyphenationFrequency(android.text.Layout.HYPHENATION_FREQUENCY_NONE);
             tab.setIncludeFontPadding(false);
             if (host.getSharedPreferences("reader",0).getBoolean("bold_text",false))
                 tab.setTypeface(Typeface.DEFAULT_BOLD);
@@ -928,6 +933,7 @@ public final class MainActivity extends Activity {
             tab.setCompoundDrawables(null,icon,null,null);
             GradientDrawable bg = new GradientDrawable();
             bg.setColor(active ? theme.surface : theme.paper);
+            if (active && theme.contrast) bg.setStroke(dp.applyAsInt(2),theme.accent);
             bg.setCornerRadius(dp.applyAsInt(7));
             tab.setBackgroundTintList(null);
             tab.setBackground(new android.graphics.drawable.RippleDrawable(
@@ -986,6 +992,7 @@ public final class MainActivity extends Activity {
     private LinearLayout row() {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBaselineAligned(false);
         return row;
     }
 
@@ -1070,7 +1077,9 @@ public final class MainActivity extends Activity {
         queryParams.setMarginEnd(dp(6));
         row.addView(query, queryParams);
         row.addView(icon("⌕", tr(R.string.ui_search), true, submit));
-        row.addView(icon("♩", tr(R.string.ui_voice_search), false, () -> dictate(query, submit)));
+        LinearLayout.LayoutParams voiceParams = new LinearLayout.LayoutParams(-2,-2);
+        voiceParams.setMarginStart(dp(6));
+        row.addView(icon("♩", tr(R.string.ui_voice_search), false, () -> dictate(query, submit)),voiceParams);
         append(row, 7);
     }
 
@@ -1548,6 +1557,242 @@ public final class MainActivity extends Activity {
                 tintedIcon(R.drawable.ic_catalog_next,TEAL,18),null);
     }
 
+    private boolean updatingApp, syncing;
+
+    private void checkUpdates() {
+        if (updatingApp) return;
+        LinearLayout owner = root;
+        updatingApp = true;
+        message(tr(R.string.checking_version));
+        worker.execute(() -> {
+            try {
+                AppUpdate release = AppUpdate.latest();
+                boolean next = release.newer(BuildConfig.VERSION_NAME);
+                handler.post(() -> {
+                    updatingApp = false;
+                    if (isDestroyed() || root != owner) return;
+                    message("");
+                    AlertDialog.Builder popup = dialog().setTitle("LibreTale " + release.version)
+                            .setMessage(next ? release.notes : tr(R.string.up_to_date))
+                            .setNegativeButton(tr(R.string.ui_close),null);
+                    if (next) popup.setPositiveButton(tr(R.string.apk_download,storageSize(release.length)),
+                            (d,i) -> downloadUpdate(release));
+                    popup.show();
+                });
+            } catch (Exception error) {
+                handler.post(() -> {
+                    updatingApp = false;
+                    if (owner == root && !isDestroyed()) message(tr(R.string.update_failed));
+                });
+            }
+        });
+    }
+
+    private void downloadUpdate(AppUpdate release) {
+        if (updatingApp) return;
+        updatingApp = true;
+        LinearLayout owner = root;
+        message(tr(R.string.ui_downloading));
+        worker.execute(() -> {
+            int result;
+            try {
+                release.download(getApplicationContext(),percent -> handler.post(() -> {
+                    if (root==owner && !isDestroyed()) message(tr(R.string.apk_progress,percent));
+                }));
+                result = R.string.apk_ready;
+            } catch (SecurityException error) { result = R.string.apk_invalid; }
+            catch (Exception error) { result = R.string.update_failed; }
+            int label = result;
+            handler.post(() -> {
+                updatingApp = false;
+                if (root == owner && !isDestroyed()) message(tr(label));
+                else android.widget.Toast.makeText(getApplicationContext(),tr(label),android.widget.Toast.LENGTH_LONG).show();
+            });
+        });
+    }
+
+    private NearbySync nearby() { return ((ReaderApplication)getApplication()).sync(); }
+    private TextView nearbyStatus;
+    private AlertDialog pairPrompt;
+    private boolean drawingSync;
+    private final NearbySync.Ui syncUi=new NearbySync.Ui() {
+        public void status(int label) {
+            if (label==R.string.near_done && !radioPages.isEmpty()) radioPages.peek().syncFavorites();
+            if (!"sync".equals(settingsPage) || isDestroyed() || nearbyStatus==null) return;
+            if (label==R.string.near_paired || label==R.string.near_cancelled ||
+                    label==R.string.near_timeout || label==R.string.near_done || label==R.string.near_error) {
+                if (!nearby().pairing() && pairPrompt!=null)pairPrompt.dismiss();
+                if (label!=R.string.near_done || nearbyTimes.isEmpty())syncSettings();
+                else refreshPeerTimes();
+            }
+            nearbyStatus.setText(tr(label));
+        }
+        public void confirm(String code,java.util.concurrent.CompletableFuture<Boolean> answer) {
+            if (!"sync".equals(settingsPage) || isDestroyed() || !screenVisible) {answer.complete(false);return;}
+            pairPrompt=dialog().setTitle(tr(R.string.near_compare))
+                    .setMessage(tr(R.string.near_code,code))
+                    .setPositiveButton(tr(R.string.near_match),(d,i)->answer.complete(true))
+                    .setNegativeButton(tr(R.string.ui_cancel),(d,i)->answer.complete(false))
+                    .setOnCancelListener(d -> answer.complete(false)).show();
+        }
+    };
+    private final java.util.Map<String,TextView> nearbyTimes=new java.util.HashMap<>();
+    private void refreshPeerTimes() {
+        for (String id:nearbyTimes.keySet()) {
+            long t=nearby().devices.getLong(id,0);
+            nearbyTimes.get(id).setText(t==0?tr(R.string.near_pending):tr(R.string.sync_last,
+                    java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.SHORT,
+                            AppLanguage.locale()).format(new java.util.Date(t))));
+        }
+    }
+    private void syncSettings() {
+        drawingSync=true;
+        screen(tr(R.string.sync_devices),"");
+        drawingSync=false;
+        settingsPage = "sync";
+        NearbySync local=nearby();
+        nearbyTimes.clear();
+        settingSwitch(tr(R.string.near_auto),NearbySync.ENABLED,false,() -> {
+            local.configure();
+            syncSettings();
+        });
+        LinearLayout info=statsCard(R.string.near_eco,R.drawable.ic_radio_refresh);
+        nearbyStatus=statsText(info,tr(!local.enabled()?R.string.near_off:local.status!=0?local.status:
+                local.peers().isEmpty()?R.string.near_empty:R.string.near_idle),16,TEAL);
+        nearbyStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        statsText(info,tr(R.string.near_help),14,MUTED);
+        if (local.enabled()) {
+            if (local.pairing()) {
+                action(tr(R.string.ui_cancel),false,()->{local.cancelPair();syncSettings();});
+            } else {
+                action(tr(R.string.near_add),true,()->{local.pair();syncSettings();});
+                if (!local.peers().isEmpty())action(tr(R.string.near_now),false,local::now);
+            }
+        }
+        if (!local.peers().isEmpty()) {
+            LinearLayout list=statsCard(R.string.near_devices,R.drawable.ic_radio_recent);
+            for (String id:local.peers()) {
+                String model=local.devices.getString("name/"+id,"");
+                String suffix=id.substring(0,8).toUpperCase(java.util.Locale.ROOT);
+                String title=model.isEmpty()?tr(R.string.near_device,suffix):getString(R.string.stream_description,model,suffix);
+                TextView entry=statsText(list,title,16,INK);
+                nearbyTimes.put(id,statsText(list,"",14,MUTED));
+                entry.setMinHeight(touchSize(48));
+                entry.setCompoundDrawablePadding(dp(8));
+                entry.setCompoundDrawablesRelative(null,null,tintedIcon(R.drawable.ic_catalog_next,TEAL,18),null);
+                entry.setTextColor(TEAL);
+                entry.setFocusable(true);
+                entry.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                entry.setContentDescription(title+". "+tr(R.string.near_remove));
+                entry.setOnClickListener(v -> dialog().setTitle(title).setMessage(tr(R.string.near_forget))
+                        .setPositiveButton(tr(R.string.near_remove),(d,i)->{local.forget(id);syncSettings();})
+                        .setNegativeButton(tr(R.string.ui_cancel),null).show());
+            }
+            refreshPeerTimes();
+            statsText(list,tr(R.string.near_hint),13,MUTED);
+        }
+        LinearLayout card = statsCard(R.string.near_file,R.drawable.ic_download);
+        statsText(card,tr(R.string.sync_help),15,INK);
+        statsText(card,tr(R.string.sync_privacy),14,MUTED);
+        action(tr(R.string.sync_open),false,() -> syncPicker(false));
+        action(tr(R.string.sync_create),false,() -> syncPicker(true));
+        long last = preferences.getLong("last_sync",0);
+        if (last > 0) text(tr(R.string.sync_last,java.text.DateFormat.getDateTimeInstance(
+                java.text.DateFormat.SHORT,java.text.DateFormat.SHORT,AppLanguage.locale()).format(new java.util.Date(last))),14,false).setTextColor(MUTED);
+        navigation();
+    }
+
+    private void syncPicker(boolean create) {
+        if (syncing) return;
+        if (playback.tracks!=null) {
+            dialog().setTitle(tr(R.string.sync_devices)).setMessage(tr(R.string.sync_stop))
+                    .setPositiveButton(tr(R.string.ui_close_player),(d,i) -> { closePlayer(); syncPicker(create); })
+                    .setNegativeButton(tr(R.string.ui_cancel),null).show();
+            return;
+        }
+        Intent intent = new Intent(create ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE).setType("application/json")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        if (create) intent.putExtra(Intent.EXTRA_TITLE,"LibreTale-sync.json");
+        try { startActivityForResult(intent,create ? ReaderSync.CREATE : ReaderSync.OPEN); }
+        catch (android.content.ActivityNotFoundException error) { message(tr(R.string.sync_failed)); }
+    }
+
+    private void mergeDocument(android.net.Uri uri,boolean create) {
+        if (syncing || playback.tracks!=null) { message(tr(R.string.sync_failed)); return; }
+        try {
+            ReaderSync job = new ReaderSync(((ReaderApplication)getApplication()).libraryStore(),preferences);
+            String account = recordKey("playback");
+            syncing = true;
+            message(tr(R.string.sync_busy));
+            worker.execute(() -> {
+                try {
+                    job.merge(getContentResolver(),uri,create);
+                    handler.post(() -> {
+                        syncing = false;
+                        if (isDestroyed() || !account.equals(recordKey("playback")) || playback.tracks!=null) return;
+                        job.apply();
+                        preferences.edit().putLong("last_sync",System.currentTimeMillis()).apply();
+                        if ("sync".equals(settingsPage)) {
+                            syncSettings();
+                            message(tr(R.string.sync_done,job.books(),job.stations()));
+                        }
+                    });
+                } catch (Exception failure) {
+                    handler.post(() -> {
+                        syncing = false;
+                        if (!isDestroyed() && "sync".equals(settingsPage)) message(tr(R.string.sync_failed));
+                    });
+                }
+            });
+        } catch (Exception failure) { message(tr(R.string.sync_failed)); }
+    }
+
+    private static long folderSize(File folder) {
+        File[] files = folder.listFiles();
+        long total=0;
+        if (files!=null) for (File file:files) if(file.isFile()) total+=file.length();
+        return total;
+    }
+
+    private void storageSettings() {
+        screen(tr(R.string.storage_manager),"");
+        settingsPage = "storage";
+        LinearLayout card = statsCard(R.string.storage_used,R.drawable.ic_download);
+        TextView saved=statsLine(card,tr(R.string.stats_books),"…");
+        TextView audio=statsLine(card,tr(R.string.audio_cache),"…");
+        TextView available=statsLine(card,tr(R.string.free_space),"…");
+        File cache = new File(getCacheDir(),"playback");
+        shelfWorker.execute(() -> {
+            long bytes=0;
+            File[] folders=getFilesDir().listFiles((parent,name) -> name.startsWith("audio-"));
+            if (folders!=null) for(File folder:folders) bytes+=folderSize(folder);
+            String downloaded=storageSize(bytes), temp=storageSize(folderSize(cache)),
+                    free=storageSize(getFilesDir().getUsableSpace());
+            handler.post(() -> {
+                saved.setText(downloaded);
+                audio.setText(temp);
+                available.setText(free);
+            });
+        });
+        action(tr(R.string.clean_cache),false,() -> dialog().setTitle(tr(R.string.clean_cache))
+                .setMessage(tr(R.string.clean_info)).setNegativeButton(tr(R.string.ui_cancel),null)
+                .setPositiveButton(tr(R.string.clean_cache),(d,i) -> {
+                    File keep = playback.playingFile;
+                    shelfWorker.execute(() -> {
+                        File[] files=cache.listFiles((folder,name)->name.endsWith(".audio"));
+                        if (files!=null) for (File file:files) if (!file.equals(keep)) file.delete();
+                        handler.post(() -> {
+                            if (!isDestroyed() && "storage".equals(settingsPage)) storageSettings();
+                        });
+                    });
+                }).show());
+        action(tr(R.string.ui_open_downloaded_books),false,() -> shelf(1));
+        settingSwitch(tr(R.string.auto_delete),"auto_delete_finished",false,() -> {});
+        text(tr(R.string.auto_delete_info),14,false).setTextColor(MUTED);
+        navigation();
+    }
+
     private void settings() {
         selectedTab = 2;
         screen(tr(R.string.ui_settings), "");
@@ -1558,7 +1803,10 @@ public final class MainActivity extends Activity {
         settingsGroup(R.string.settings_app);
         settingsEntry(R.string.ui_appearance,R.drawable.ic_appearance,this::appearanceSettings);
         languageAction(this::settings);
+        settingsEntry(R.string.storage_manager,R.drawable.ic_download,this::storageSettings);
+        settingsEntry(R.string.sync_devices,R.drawable.ic_radio_refresh,this::syncSettings);
         settingsGroup(R.string.settings_info);
+        settingsEntry(R.string.check_update,R.drawable.ic_download,this::checkUpdates);
         settingsEntry(R.string.ui_statistics,R.drawable.ic_statistics,this::statistics);
         settingsEntry(R.string.ui_license_and_book_rights,R.drawable.ic_shelf_book,this::licenses);
         settingsEntry(R.string.about_app,R.drawable.ic_info,this::about);
@@ -1696,6 +1944,9 @@ public final class MainActivity extends Activity {
                     preferences.edit().putFloat("default_speed", value).apply();
                     playbackSettings();
                 }));
+        settingSwitch(tr(R.string.audio_level),"level_audio",false,playback::audioOptionsChanged);
+        settingSwitch(tr(R.string.skip_quiet),"skip_quiet",false,playback::audioOptionsChanged);
+        text(tr(R.string.audio_help),14,false).setTextColor(MUTED);
         settingSwitch(tr(R.string.smart_rewind), "smart_rewind", true, () -> {});
         settingSwitch(tr(R.string.ui_pause_during_calls), "pause_on_call", true, () -> {});
         settingSwitch(tr(R.string.ui_background_playback), "background", true, () -> {
@@ -1857,6 +2108,7 @@ public final class MainActivity extends Activity {
         String[] labels = {tr(R.string.ui_off), tr(R.string.ui_10_minutes), tr(R.string.ui_15_minutes), tr(R.string.ui_30_minutes), tr(R.string.ui_45_minutes), tr(R.string.ui_60_minutes), tr(R.string.ui_90_minutes)};
         dialog().setTitle(tr(R.string.ui_sleep_timer)).setItems(labels, (popup, choice) -> {
             playback.sleepDeadline = choice == 0 ? 0 : android.os.SystemClock.elapsedRealtime() + minutes[choice] * 60000L;
+            playback.applyVolume();
             if (showingPlayer) message(choice == 0 ? tr(R.string.ui_sleep_timer_turned_off) : tr(R.string.ui_pause_in) + labels[choice] + ".");
             else playbackSettings();
         }).show();
@@ -1883,6 +2135,62 @@ public final class MainActivity extends Activity {
         append(control, 6);
     }
 
+    private void calendarReport(boolean annual, java.time.LocalDate month) {
+        MediaUsage.flush();
+        ListeningHistory.Snapshot books = playback.listeningStatistics(recordKey("playback"));
+        MediaUsage.Snapshot usage = new MediaUsage.Snapshot(((ReaderApplication)getApplication()).libraryStore().metrics(),books.today);
+        java.time.LocalDate start = annual ? month.withDayOfYear(1) : month.withDayOfMonth(1);
+        java.time.LocalDate next = annual ? start.plusYears(1) : start.plusMonths(1);
+        java.time.LocalDate end = next.isAfter(books.today) ? books.today : next.minusDays(1);
+        int days = (int)(end.toEpochDay()-start.toEpochDay()+1);
+        long bookTime=0, radioTime=0, peak=0;
+        int active=0;
+        java.time.LocalDate best=start;
+        long[] buckets = new long[annual?12:days];
+        for(java.time.LocalDate date=start; !date.isAfter(end); date=date.plusDays(1)) {
+            long b=books.forDay(date), r=usage.sum(MediaUsage.TIME,date,1);
+            bookTime+=b;
+            radioTime+=r;
+            if(b+r>0) active++;
+            if(b+r>peak) { peak=b+r; best=date; }
+            buckets[annual ? date.getMonthValue()-1 : date.getDayOfMonth()-1]+=b+r;
+        }
+        String title = start.format(java.time.format.DateTimeFormatter.ofPattern(annual ? "uuuu" : "LLLL uuuu",AppLanguage.locale()));
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(18),dp(6),dp(18),dp(10));
+        LinearLayout period=row();
+        Button earlier=button(tr(R.string.stats_earlier),false,() -> {});
+        Button later=button(tr(R.string.stats_later),false,() -> {});
+        earlier.setGravity(Gravity.CENTER);
+        later.setGravity(Gravity.CENTER);
+        later.setEnabled(!next.isAfter(books.today));
+        period.addView(earlier,new LinearLayout.LayoutParams(0,-2,1));
+        period.addView(later,new LinearLayout.LayoutParams(0,-2,1));
+        body.addView(period,-1,-2);
+        statsText(body,shortTime(bookTime+radioTime),24,TEAL);
+        statsLine(body,tr(R.string.stats_books),shortTime(bookTime));
+        statsLine(body,tr(R.string.radio),shortTime(radioTime));
+        statsLine(body,tr(R.string.active_count),active+" / "+days);
+        statsLine(body,tr(R.string.stats_daily),shortTime((bookTime+radioTime)/Math.max(1,days)));
+        if(peak>0) {
+            statsLine(body,tr(R.string.ui_daily_record)+best.format(java.time.format.DateTimeFormatter.ofPattern("d MMM",AppLanguage.locale())),shortTime(peak));
+            long max=1;
+            for(long v:buckets)max=Math.max(max,v);
+            for(int i=0;i<buckets.length;i++){
+                if(buckets[i]==0)continue;
+                java.time.LocalDate date=annual?start.plusMonths(i):start.plusDays(i);
+                statsLine(body,date.format(java.time.format.DateTimeFormatter.ofPattern(annual?"LLLL":"EEE, d MMM",AppLanguage.locale())),shortTime(buckets[i]));
+                statsBar(body).setProgress(Math.max(1,(int)(1000d*buckets[i]/max)));
+            }
+        } else statsText(body,tr(R.string.no_period),14,MUTED);
+        ScrollView scroll=new ScrollView(this);
+        scroll.addView(body);
+        AlertDialog window=dialog().setTitle(title).setView(scroll).setNegativeButton(tr(R.string.ui_close),null).show();
+        earlier.setOnClickListener(v->{window.dismiss(); calendarReport(annual,start.minusDays(1));});
+        later.setOnClickListener(v->{window.dismiss(); calendarReport(annual,next);});
+    }
+
     private int statsPeriod = 7;
     private Runnable statsRefresh;
     private long nextStatsRefresh;
@@ -1897,6 +2205,7 @@ public final class MainActivity extends Activity {
         TextView header = styledText(tr(title),17,true);
         header.setTypeface(Typeface.DEFAULT_BOLD);
         header.setPadding(0,0,0,dp(7));
+        header.setIncludeFontPadding(false);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setCompoundDrawablePadding(dp(9));
         header.setCompoundDrawablesRelative(tintedIcon(art,TEAL,21),null,null,null);
@@ -1914,14 +2223,32 @@ public final class MainActivity extends Activity {
     }
 
     private TextView statsLine(LinearLayout parent,String title,String value) {
-        LinearLayout line = row();
+        // Re-evaluate when the value arrives, or the window or font size changes.
+        LinearLayout line = new LinearLayout(this) {
+            @Override protected void onMeasure(int widthSpec,int heightSpec) {
+                int width=View.MeasureSpec.getSize(widthSpec);
+                TextView titleView=(TextView)getChildAt(0), amount=(TextView)getChildAt(1);
+                float left=android.text.Layout.getDesiredWidth(titleView.getText(),titleView.getPaint());
+                float right=android.text.Layout.getDesiredWidth(amount.getText(),amount.getPaint());
+                boolean stack=width>0 && left+right+dp(12)>width;
+                if (stack != (getOrientation()==VERTICAL)) {
+                    setOrientation(stack?VERTICAL:HORIZONTAL);
+                    LinearLayout.LayoutParams lp=(LinearLayout.LayoutParams)titleView.getLayoutParams();
+                    lp.width=stack?-1:0;
+                    lp.weight=stack?0:1;
+                    titleView.setPaddingRelative(0,0,stack?0:dp(8),stack?dp(3):0);
+                    amount.setGravity(stack?Gravity.START:Gravity.END);
+                }
+                super.onMeasure(widthSpec,heightSpec);
+            }
+        };
         line.setBaselineAligned(false);
+        line.setGravity(Gravity.CENTER_VERTICAL);
         line.setPadding(0,dp(6),0,dp(6));
         TextView name = styledText(title,15,false);
         name.setPaddingRelative(0,0,dp(8),0);
         line.addView(name,new LinearLayout.LayoutParams(0,-2,1));
         TextView number = styledText(value,15,false);
-        number.setMaxWidth((int)(getResources().getDisplayMetrics().widthPixels * 0.42));
         number.setGravity(Gravity.END);
         number.setTypeface(Typeface.DEFAULT_BOLD);
         line.addView(number,-2,-2);
@@ -2003,6 +2330,9 @@ public final class MainActivity extends Activity {
         TextView bookBytes = statsLine(traffic,tr(R.string.stats_book_data),"");
         bookBytes.setTextColor(TEAL);
         TextView radioBytes = statsLine(traffic,tr(R.string.stats_radio_data),"");
+        TextView wifi=statsLine(traffic,"Wi-Fi","");
+        TextView mobile=statsLine(traffic,tr(R.string.cell_data),"");
+        TextView other=statsLine(traffic,tr(R.string.other_data),"");
         String since = usage.since.format(java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy",AppLanguage.locale()));
         statsText(traffic,tr(R.string.stats_since,since),13,MUTED);
         Button details = button(tr(R.string.stats_explain),false,() -> dialog()
@@ -2059,11 +2389,20 @@ public final class MainActivity extends Activity {
                 size = tr(R.string.stats_share,size,percent);
             }
             bookBytes.setText(size);
+            long w=now.sum(MediaUsage.WIFI,current.today,days)+now.sum(MediaUsage.RADIO_WIFI,current.today,days);
+            long m=now.sum(MediaUsage.CELL,current.today,days)+now.sum(MediaUsage.RADIO_CELL,current.today,days);
+            wifi.setText(storageSize(w));
+            mobile.setText(storageSize(m));
+            long unassigned=Math.max(0,b+r-w-m);
+            other.setText(storageSize(unassigned));
+            ((View)other.getParent()).setVisibility(unassigned>0 ? View.VISIBLE : View.GONE);
             radioBytes.setText(supported ? tr(R.string.stats_approx,storageSize(r)) : tr(R.string.stats_unknown));
         };
         statsRefresh = refresh;
         refresh.run();
 
+        action(tr(R.string.month_report),false,() -> calendarReport(false,java.time.LocalDate.now()));
+        action(tr(R.string.year_report),false,() -> calendarReport(true,java.time.LocalDate.now()));
         LinearLayout week = statsCard(R.string.ui_daily_listening_time,R.drawable.ic_statistics);
         statsText(week,tr(R.string.stats_week_books),14,MUTED);
         if (stats.activeDays(7) == 0 && usage.sum(MediaUsage.TIME,stats.today,7) == 0)
@@ -2294,6 +2633,11 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode==ReaderSync.CREATE || requestCode==ReaderSync.OPEN) {
+            if (resultCode==RESULT_OK && data!=null && data.getData()!=null)
+                mergeDocument(data.getData(),requestCode==ReaderSync.CREATE);
+            return;
+        }
         if (!radioPages.isEmpty() && RadioScreen.handles(requestCode)) {
             radioPages.peek().onActivityResult(requestCode,resultCode,data);
             return;
@@ -3632,6 +3976,11 @@ public final class MainActivity extends Activity {
     }
 
     private void updatePlayer() {
+        if (showingPlayer && playback.tracks==null) {
+            shelf(1);
+            message(tr(R.string.auto_deleted));
+            return;
+        }
         boolean playing = playback.prepared && playback.player.isPlaying();
         updateMiniPlayer(playing);
         if (!showingPlayer) return;
@@ -3914,6 +4263,8 @@ public final class MainActivity extends Activity {
             case "accounts": accountsScreen(); break;
             case "playback": playbackSettings(); break;
             case "appearance": appearanceSettings(); break;
+            case "storage": storageSettings(); break;
+            case "sync": syncSettings(); break;
             case "statistics": statistics(); break;
             default: settings();
         }
@@ -3955,6 +4306,8 @@ public final class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         screenVisible = true;
+        nearby().attach(syncUi);
+        if ("sync".equals(settingsPage)) syncSettings();
         if (statsRefresh != null) statsRefresh.run();
         if (!radioPages.isEmpty()) radioPages.peek().start();
     }
@@ -4024,6 +4377,8 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStop() {
         screenVisible = false;
+        nearby().detach(syncUi);
+        if (pairPrompt!=null) pairPrompt.dismiss();
         MediaUsage.flush();
         if (!radioPages.isEmpty()) radioPages.peek().stop();
         if (!preferences.getBoolean("background", true)) playback.pausePlayback();

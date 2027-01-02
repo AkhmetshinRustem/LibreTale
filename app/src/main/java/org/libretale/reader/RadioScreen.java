@@ -63,7 +63,7 @@ final class RadioScreen extends ContextWrapper {
     private boolean manage, settingsOnly, busy;
     private LinearLayout page;
     private TextView count, now;
-    private Button control;
+    private ImageButton control;
     private Button check, hide, restoreAll;
     private TextView report;
     private final Runnable checkChanged = this::showCheck;
@@ -121,6 +121,7 @@ final class RadioScreen extends ContextWrapper {
     private LinearLayout row() {
         LinearLayout layout = new LinearLayout(this);
         layout.setGravity(Gravity.CENTER_VERTICAL);
+        layout.setBaselineAligned(false);
         page.addView(layout, -1, -2);
         return layout;
     }
@@ -202,6 +203,8 @@ final class RadioScreen extends ContextWrapper {
         TextView heading = label(title,23);
         heading.setTypeface(Typeface.DEFAULT_BOLD);
         heading.setTextColor(theme.accent);
+        heading.setIncludeFontPadding(false);
+        heading.setPaddingRelative(dp(4),dp(12),dp(4),dp(10));
         heading.setAccessibilityHeading(true);
         cell(top, heading);
         count = label("",14);
@@ -222,17 +225,22 @@ final class RadioScreen extends ContextWrapper {
         search.setTextColor(theme.ink);
         search.setHintTextColor(theme.muted);
         search.setTextSize(16 * font);
-        search.setMinHeight(dp(48));
+        search.setMinHeight(touch());
         search.setPadding(dp(10),0,dp(6),0);
-        GradientDrawable outline = new GradientDrawable();
-        outline.setCornerRadius(dp(6));
-        outline.setStroke(dp(2),new android.content.res.ColorStateList(
-                new int[][]{new int[]{android.R.attr.state_focused},new int[0]}, new int[]{theme.accent,theme.muted}));
+        GradientDrawable outline = searchOutline();
+        search.setBackgroundTintList(null);
         search.setBackground(outline);
-        search.setCompoundDrawablesRelative(icon(R.drawable.ic_search,20),null,null,null);
         search.setCompoundDrawablePadding(dp(8));
+        search.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
+            int available=r-l-search.getPaddingLeft()-search.getPaddingRight();
+            float hint=search.getPaint().measureText(tr(R.string.radio_search_tags));
+            boolean showIcon=available>=hint+dp(30);
+            if ((search.getCompoundDrawablesRelative()[0]!=null)!=showIcon)
+                search.setCompoundDrawablesRelative(showIcon?icon(R.drawable.ic_search,20):null,null,null,null);
+            String prompt=tr(available<hint?R.string.ui_search:R.string.radio_search_tags);
+            if (!prompt.contentEquals(search.getHint())) search.setHint(prompt);
+        });
         cell(tools,search);
-        tools.setBaselineAligned(false);
         favoriteButton = toolbarIcon(tools,R.drawable.ic_radio_star,R.string.radio_favorites, () -> {
             favoritesOnly = !favoritesOnly;
             updateFavoritesButton();
@@ -265,19 +273,19 @@ final class RadioScreen extends ContextWrapper {
         player.setBackground(card(true));
         player.setPadding(dp(6),dp(4),dp(6),dp(4));
         now = label("",15);
+        now.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         now.setMaxLines(3);
         now.setEllipsize(android.text.TextUtils.TruncateAt.END);
         now.setCompoundDrawablesRelative(icon(R.drawable.ic_radio,22),null,null,null);
         now.setCompoundDrawablePadding(dp(10));
         now.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         cell(player,now);
-        control = button("", () -> {
+        control = toolbarIcon(player,R.drawable.ic_play,R.string.ui_play, () -> {
             if (!RadioService.url.isEmpty()) stopService(new Intent(this,RadioService.class));
             else if (!lastUrl.isEmpty()) play(lastName,lastUrl);
         });
-        control.setTextColor(theme.onAccent);
+        control.setImageTintList(android.content.res.ColorStateList.valueOf(theme.onAccent));
         control.setBackgroundTintList(android.content.res.ColorStateList.valueOf(theme.accent));
-        player.addView(control);
         if (manage) player.setVisibility(View.GONE);
         if (state != null) {
             exportUrl = state.getString("export");
@@ -390,6 +398,10 @@ final class RadioScreen extends ContextWrapper {
         }
         Dialog history = new Dialog(this);
         LinearLayout items = new LinearLayout(this);
+        items.addView(settingsLink(R.string.songs,R.drawable.ic_radio_genres,() -> {
+            history.dismiss();
+            songHistory();
+        }),-1,-2);
         if (stations.isEmpty()) items.addView(label(tr(R.string.radio_recent_empty),15));
         for (Station station : stations) {
             boolean active = station.values[4].equals(RadioService.url);
@@ -531,6 +543,96 @@ final class RadioScreen extends ContextWrapper {
         }
     }
 
+    private final Map<String,Switch> radioOptions = new HashMap<>();
+
+    private void option(LinearLayout body,String key,int title,boolean fallback) {
+        Switch toggle = new Switch(this);
+        radioOptions.put(key,toggle);
+        toggle.setText(tr(title));
+        toggle.setTextSize(15*font);
+        toggle.setTextColor(theme.ink);
+        toggle.setBackground(card(false));
+        toggle.setPaddingRelative(dp(12),dp(10),dp(12),dp(10));
+        toggle.setMinHeight(dp(48));
+        toggle.setSwitchPadding(dp(10));
+        int[][] states = {{android.R.attr.state_checked},{}};
+        toggle.setThumbTintList(new android.content.res.ColorStateList(states,new int[]{theme.accent,theme.muted}));
+        toggle.setTrackTintList(new android.content.res.ColorStateList(states,
+                new int[]{(theme.accent & 0xffffff) | 0x66000000,theme.border}));
+        toggle.setChecked(RadioExtras.prefs(this).getBoolean(key,fallback));
+        toggle.setOnCheckedChangeListener((v,on) -> {
+            RadioExtras.prefs(this).edit().putBoolean(key,on).apply();
+            if (!on && "logos".equals(key)) RadioExtras.clearLogos();
+        });
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1,-2);
+        params.bottomMargin = dp(5);
+        body.addView(toggle,params);
+    }
+
+    private void songHistory() {
+        Dialog window = new Dialog(this);
+        LinearLayout items = new LinearLayout(this);
+        org.json.JSONArray history = RadioExtras.songs(this);
+        if (history.length()==0) items.addView(label(tr(R.string.no_songs),15));
+        for (int i=0;i<history.length();i++) {
+            org.json.JSONObject item = history.optJSONObject(i);
+            if (item==null) continue;
+            String date = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,
+                    java.text.DateFormat.SHORT,AppLanguage.locale()).format(new Date(item.optLong("time")));
+            infoField(items,R.string.song_label,item.optString("song")+"\n"+item.optString("station")+" · "+date);
+        }
+        if (history.length()>0) stationAction(window,items,R.string.erase_songs,R.drawable.ic_delete,
+                () -> dialog().setTitle(tr(R.string.erase_songs)).setNegativeButton(tr(R.string.ui_cancel),null)
+                        .setPositiveButton(tr(R.string.ui_delete),(d,i) -> RadioExtras.prefs(this).edit().remove("songs").apply()).show());
+        showPanel(window,tr(R.string.songs),items);
+    }
+
+    private void quality(Station station) {
+        String base = station.values[4];
+        String key = "quality/"+station.uuid;
+        SharedPreferences prefs = RadioExtras.prefs(this);
+        Dialog window = new Dialog(this);
+        LinearLayout items = new LinearLayout(this);
+        String chosen = prefs.getString(key,base);
+        Button original = button(tr(R.string.default_stream),() -> {
+            prefs.edit().remove(key).apply();
+            window.dismiss();
+            play(station.values[0],base);
+        });
+        if (base.equals(chosen)) original.setTextColor(theme.accent);
+        items.addView(original,-1,-2);
+        TextView status = label(tr(R.string.station_more),14);
+        items.addView(status);
+        showPanel(window,tr(R.string.stream_quality),items);
+        RadioCatalog.worker.execute(() -> {
+            try {
+                List<Map<String,String>> variants = RadioBrowser.variants(station);
+                runOnUiThread(() -> {
+                    if (!window.isShowing()) return;
+                    status.setText(tr(R.string.no_variants));
+                    for (Map<String,String> row : variants) {
+                        String link = row.get("url_resolved");
+                        String rate = row.getOrDefault("bitrate","0");
+                        String description = row.getOrDefault("codec","") + ("0".equals(rate) ? "" : " · "+tr(R.string.kbps,rate));
+                        if (link.equals(base)) {
+                            original.setText(getString(R.string.stream_description,tr(R.string.default_stream),description));
+                            continue;
+                        }
+                        status.setVisibility(View.GONE);
+                        Button choice = button(description+"\n"+android.net.Uri.parse(link).getHost(),() -> {
+                            prefs.edit().putString(key,link).apply();
+                            window.dismiss();
+                            play(station.values[0],base);
+                        });
+                        choice.setSelected(link.equals(chosen));
+                        if (choice.isSelected()) choice.setTextColor(theme.accent);
+                        items.addView(choice,-1,-2);
+                    }
+                });
+            } catch (Exception e) { runOnUiThread(() -> status.setText(tr(R.string.station_offline))); }
+        });
+    }
+
     private void settingsScreen() {
         ScrollView scroll = new ScrollView(this);
         LinearLayout body = new LinearLayout(this);
@@ -538,6 +640,14 @@ final class RadioScreen extends ContextWrapper {
         scroll.addView(body);
         page.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         body.addView(count);
+        section(body,R.string.ui_playback);
+        option(body,"reconnect",R.string.retry_radio,true);
+        option(body,"metadata",R.string.metadata_option,true);
+        option(body,"logos",R.string.logos_option,false);
+        TextView networkHint = label(tr(R.string.metadata_hint),14);
+        networkHint.setTextColor(theme.muted);
+        body.addView(networkHint);
+        body.addView(settingsLink(R.string.songs,R.drawable.ic_radio_genres,this::songHistory),-1,-2);
         section(body,R.string.radio_directory);
         body.addView(settingsLink(R.string.radio_manage,R.drawable.ic_radio, () -> {
             if (!busy) ((MainActivity)host).openRadioSettingsPage(STATIONS,null);
@@ -626,9 +736,12 @@ final class RadioScreen extends ContextWrapper {
                     ((ReaderApplication)getApplicationContext()).libraryStore().clearRadioMetrics();
                 });
                 RadioBrowser.invalidate();
+                RadioExtras.clearLogos();
                 getSharedPreferences("radio_browser",MODE_PRIVATE).edit().clear().apply();
                 SharedPreferences.Editor editor = getSharedPreferences("reader",MODE_PRIVATE).edit();
                 RadioHistory.clear(editor);
+                for (String key:getSharedPreferences("reader",MODE_PRIVATE).getAll().keySet())
+                    if (key.startsWith("fav_sync/")) editor.remove(key);
                 editor.remove("hidden_radio").remove("radio_favorites").apply();
                 return empty;
             },R.string.radio_cleared);
@@ -662,12 +775,15 @@ final class RadioScreen extends ContextWrapper {
         getSystemService(android.view.inputmethod.InputMethodManager.class)
                 .hideSoftInputFromWindow(search.getWindowToken(),0);
         Intent playback = new Intent(this,RadioService.class).putExtra("name",name).putExtra("url",url);
-        if (getSharedPreferences("radio_browser",MODE_PRIVATE).getBoolean(RadioBrowser.REPORT,false)) {
-            for (Station station : all) {
-                if (!url.equals(station.values[4])) continue;
-                if (!catalog.isLocal(station) && !station.uuid.isEmpty()) playback.putExtra("stationuuid",station.uuid);
-                break;
+        SharedPreferences prefs = RadioExtras.prefs(this);
+        for (Station station : all) {
+            if (!url.equals(station.values[4])) continue;
+            if (!catalog.isLocal(station) && !station.uuid.isEmpty()) {
+                playback.putExtra("logoUuid",station.uuid);
+                playback.putExtra("stream",prefs.getString("quality/"+station.uuid,url));
+                if (prefs.getBoolean(RadioBrowser.REPORT,false)) playback.putExtra("stationuuid",station.uuid);
             }
+            break;
         }
         startForegroundService(playback);
     }
@@ -807,7 +923,13 @@ final class RadioScreen extends ContextWrapper {
             lastUrl = RadioService.url;
         }
         now.setText(lastUrl.isEmpty() ? "" : lastName + "\n" + RadioService.status);
-        control.setText(tr(live ? R.string.radio_stop : R.string.ui_play));
+        String action=tr(live ? R.string.radio_stop : R.string.ui_play);
+        if (!action.equals(control.getTag())) {
+            control.setImageDrawable(icon(live ? R.drawable.ic_stop : R.drawable.ic_play,24));
+            control.setContentDescription(action);
+            control.setTooltipText(action);
+            control.setTag(action);
+        }
         ((View)now.getParent()).setVisibility(lastUrl.isEmpty() ? View.GONE : View.VISIBLE);
         adapter.notifyDataSetChanged();
     }
@@ -826,9 +948,12 @@ final class RadioScreen extends ContextWrapper {
                 item.setScreenReaderFocusable(true);
                 TextView title = label("",17);
                 title.setTypeface(Typeface.DEFAULT_BOLD);
+                title.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                title.setPaddingRelative(dp(6),dp(5),dp(6),dp(2));
                 item.addView(title);
                 TextView detail = label("",14);
                 detail.setTextColor(theme.muted);
+                detail.setPaddingRelative(dp(6),dp(2),dp(6),dp(5));
                 item.addView(detail);
             }
             Station station = getItem(position);
@@ -859,6 +984,8 @@ final class RadioScreen extends ContextWrapper {
             title.setContentDescription(favorite ? station.values[0] + ". " + tr(R.string.radio_favorites) : null);
             title.setCompoundDrawablesRelative(playing ? icon(R.drawable.ic_radio,18) : null,null,null,null);
             title.setCompoundDrawablePadding(dp(7));
+            title.setTag(null);
+            if (!catalog.isLocal(station)) RadioExtras.logo(title,station,dp(36));
             item.setStateDescription(playing ? RadioService.status : null);
             boolean unavailable = manage && RadioCheck.unavailable(station.values[4]);
             String prefix = manage && manuallyHidden.contains(RadioCatalog.identity(station))
@@ -920,8 +1047,19 @@ final class RadioScreen extends ContextWrapper {
         });
     }
 
+    private GradientDrawable searchOutline() {
+        GradientDrawable outline = card(false);
+        outline.setStroke(dp(2),new android.content.res.ColorStateList(
+                new int[][]{new int[]{android.R.attr.state_focused},new int[0]}, new int[]{theme.accent,theme.muted}));
+        return outline;
+    }
+
+    private int touch() {
+        return Math.max(dp(48),Math.round(48 * getResources().getDisplayMetrics().density));
+    }
+
     private ImageButton toolbarIcon(LinearLayout parent,int drawable,int description,Runnable action) {
-        int size = Math.max(dp(48),Math.round(48 * getResources().getDisplayMetrics().density));
+        int size = touch();
         int inset = (size - dp(24)) / 2;
         ImageButton view = new ImageButton(this);
         view.setBackgroundTintList(null);
@@ -952,12 +1090,23 @@ final class RadioScreen extends ContextWrapper {
                 ? R.string.radio_remove_favorite : R.string.radio_add_favorite;
     }
 
+    void syncFavorites() {
+        Set<String> updated=getSharedPreferences("reader",MODE_PRIVATE)
+                .getStringSet("radio_favorites",Collections.emptySet());
+        if (updated.equals(favorites)) return;
+        favorites=updated;
+        if (manage || adapter==null) return;
+        if (favoritesOnly) filter(); else adapter.notifyDataSetChanged();
+    }
+
     private void toggleFavorite(Station station) {
         Set<String> next = new HashSet<>(favorites);
         String key = RadioCatalog.identity(station);
         if (!next.add(key)) next.remove(key);
         favorites = next;
-        getSharedPreferences("reader",MODE_PRIVATE).edit().putStringSet("radio_favorites",next).apply();
+        getSharedPreferences("reader",MODE_PRIVATE).edit().putStringSet("radio_favorites",next)
+                .putLong("fav_sync/"+key,next.contains(key) ? System.currentTimeMillis() : -System.currentTimeMillis()).apply();
+        ((ReaderApplication)getApplicationContext()).syncChanged();
         if (favoritesOnly) filter();
         else adapter.notifyDataSetChanged();
     }
@@ -1042,14 +1191,12 @@ final class RadioScreen extends ContextWrapper {
                 query.setHintTextColor(theme.muted);
                 query.setTextColor(theme.ink);
                 query.setTextSize(16 * font);
-                query.setMinHeight(dp(48));
+                query.setMinHeight(touch());
                 query.setPaddingRelative(dp(12),0,dp(12),0);
                 query.setCompoundDrawablesRelative(icon(R.drawable.ic_search,20),null,null,null);
                 query.setCompoundDrawablePadding(dp(8));
                 query.setBackgroundTintList(null);
-                GradientDrawable outline = card(false);
-                outline.setStroke(Math.max(1,dp(1)),theme.border);
-                query.setBackground(outline);
+                query.setBackground(searchOutline());
                 LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1,-2);
                 params.setMargins(dp(16),0,dp(16),dp(10));
                 title.addView(query,params);
@@ -1323,6 +1470,8 @@ final class RadioScreen extends ContextWrapper {
         details.setPaddingRelative(dp(6),0,dp(6),dp(12));
         items.addView(details);
         stationAction(menu,items,R.string.station_about,R.drawable.ic_info,() -> stationInfo(station));
+        if (!manage && !catalog.isLocal(station) && !station.uuid.isEmpty())
+            stationAction(menu,items,R.string.stream_quality,R.drawable.ic_radio_genres,() -> quality(station));
         if (manage) {
             stationAction(menu,items,R.string.radio_edit,R.drawable.ic_radio_edit,() -> edit(station));
         } else {
@@ -1536,6 +1685,8 @@ final class RadioScreen extends ContextWrapper {
                         favorites = manuallyHidden = Collections.emptySet();
                         exportUrl = null;
                         reportPlays.setChecked(false);
+                        for (Map.Entry<String,Switch> option : radioOptions.entrySet())
+                            option.getValue().setChecked(!"logos".equals(option.getKey()));
                         showCheck();
                     }
                     if (success == R.string.radio_updated_one) RadioBrowser.invalidate();

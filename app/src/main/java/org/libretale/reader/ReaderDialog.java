@@ -25,6 +25,10 @@ final class ReaderDialog extends AlertDialog.Builder {
 
     private int dp(int value) { return Math.round(value * scale); }
 
+    private int touchHeight() {
+        return Math.max(dp(48), Math.round(48*getContext().getResources().getDisplayMetrics().density));
+    }
+
     @Override public AlertDialog.Builder setTitle(CharSequence title) {
         TextView heading = new TextView(getContext());
         heading.setText(title);
@@ -47,7 +51,9 @@ final class ReaderDialog extends AlertDialog.Builder {
                 row.setTextColor(active ? theme.accent : theme.ink);
                 row.setTextSize(16*font);
                 row.setTypeface(bold || active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-                row.setMinHeight(dp(52));
+                row.getLayoutParams().height=ViewGroup.LayoutParams.WRAP_CONTENT;
+                row.setMinHeight(Math.max(dp(52),touchHeight()));
+                row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
                 row.setPaddingRelative(dp(20),dp(10),dp(16),dp(10));
                 row.setBackgroundColor(active ? theme.surface : android.graphics.Color.TRANSPARENT);
                 if (row instanceof CheckedTextView)
@@ -81,6 +87,7 @@ final class ReaderDialog extends AlertDialog.Builder {
             if (message != null) {
                 message.setTextColor(theme.ink);
                 message.setTextSize(16*font);
+                if (bold) message.setTypeface(Typeface.DEFAULT_BOLD);
             }
             for (int id : new int[]{-1,-2,-3}) {
                 Button button = dialog.getButton(id);
@@ -88,6 +95,10 @@ final class ReaderDialog extends AlertDialog.Builder {
                 button.setAllCaps(false);
                 button.setTextColor(theme.accent);
                 button.setTextSize(15*font);
+                button.setSingleLine(false);
+                button.setEllipsize(null);
+                button.setMinHeight(touchHeight());
+                if (bold) button.setTypeface(Typeface.DEFAULT_BOLD);
             }
         });
         return dialog;

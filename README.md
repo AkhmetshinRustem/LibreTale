@@ -15,6 +15,20 @@ LibreTale is an open-source Android audiobook player for readers who have an acc
 - **Audiobook playback controls.** Adjust speed from 0.5× to 4×, jump between tracks, enable smart rewind after a long pause, set a sleep timer and control background playback from the notification.
 - **Accessible, adjustable interface.** Buttons have text labels for TalkBack and Jieshuo. Choose from 40 themes, including 30 dark themes, and adjust text size, interface scale and contrast. The interface is available in English and Russian.
 
+- **Internet radio.** See the artist and track when a station supplies ICY metadata and browse the last 100 track entries. With logos enabled, a station logo is fetched only after playback starts. Browsing only uses the last eight logos held in memory. No images are saved to disk. LibreTale can retry interrupted streams and lets you choose a stream when the directory lists alternatives with the same name and country.
+- **Audiobooks.** The sleep timer fades out over the last 15 seconds. Optional volume leveling reduces loud fragments. Silence skipping shortens pauses of at least three seconds. Both options start off and require a downloaded or fully cached fragment that Android can decode.
+- **Statistics.** Browse monthly and yearly summaries. Wi-Fi and mobile data are shown separately for books and radio from version 0.16.0. Earlier data remains unclassified.
+- **Storage.** Review downloads, temporary audio and free space. Clear caches without deleting downloaded books. Automatic removal of offline copies after all fragments finish is off by default.
+- **Updates.** Check GitHub for a newer release, read the changes and save the APK to Downloads. LibreTale checks the package, version and signing certificate before saving.
+- **Device sync.** Create a shared file in a cloud folder, then select it on each device in turn to merge positions for the same library account and favorite stations. The latest changes win. Keep this file private. It contains readable identifiers and excludes passwords and audio.
+
+### Automatic device sync
+
+- Pair two devices on the same Wi-Fi by comparing a code and confirming on both screens. Subsequent transfers use mutually authenticated TLS without a cloud account or a shared file.
+- Sync book positions and favorite radio stations for the same library account. Newer changes take priority. Close the receiving player to import the position of its open book.
+- Automatic sync is off by default. When enabled, LibreTale looks for peers at launch, after pausing and after favorite changes. Android schedules brief background checks roughly hourly on unmetered Wi-Fi when the battery is not low. Both devices must be reachable at once. Open LibreTale on both devices for an immediate transfer.
+- Check the last successful exchange per device, sync on demand or unpair in Settings. Manual file sync remains available.
+
 ## Install
 
 Download the signed `LibreTale-<version>.apk` from the [latest stable release](https://github.com/AkhmetshinRustem/LibreTale/releases/latest) or the [apk folder](apk/) and open it on Android. The public APK has debugging disabled and is signed with the existing LibreTale certificate for in-place updates. The stable release includes `SHA256SUMS.txt` for checking the download.

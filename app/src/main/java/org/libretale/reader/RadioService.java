@@ -17,6 +17,31 @@ public final class RadioService extends Service {
         name = url = status = "";
     }
     private MediaPlayer player;
+    private Intent last;
+    private int startId;
+    private int attempts;
+    private String song = "";
+    private boolean reported;
+    private long liveSince;
+    private void poll(MediaPlayer owner) {
+        if (owner != player || !playing || !RadioExtras.prefs(this).getBoolean("metadata",true)) return;
+        String address = last.getStringExtra("stream");
+        RadioExtras.metadata.execute(() -> {
+            String result;
+            try { result = RadioExtras.readTitle(address); }
+            catch (Exception unavailable) { result = ""; }
+            String title = result;
+            handler.post(() -> {
+                if (owner != player || !playing || !RadioExtras.prefs(this).getBoolean("metadata",true)) return;
+                if (!title.isEmpty() && !title.equals(song)) {
+                    song = title;
+                    RadioExtras.heard(this,name,title);
+                    update(R.string.radio_live);
+                }
+                handler.postDelayed(() -> poll(owner),title.isEmpty()?90000:45000);
+            });
+        });
+    }
     private boolean measuring, playing;
     private AudioManager audio;
     private AudioFocusRequest focus;
@@ -43,6 +68,17 @@ public final class RadioService extends Service {
             return START_NOT_STICKY;
         }
         release();
+        attempts = 0;
+        reported = false;
+        last = new Intent(intent);
+        startId = id;
+        if (!last.hasExtra("stream")) last.putExtra("stream",intent.getStringExtra("url"));
+        return connect(last,id);
+    }
+
+    private int connect(Intent intent,int id) {
+        liveSince = 0;
+        song = "";
         name = intent.getStringExtra("name");
         url = intent.getStringExtra("url");
         try {
@@ -56,7 +92,7 @@ public final class RadioService extends Service {
                         if (change < 0 && player != null) stopSelf(id);
                     }).build();
             if (audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-                fail();
+                stopSelf(id);
                 return START_NOT_STICKY;
             }
             player = new MediaPlayer();
@@ -77,14 +113,18 @@ public final class RadioService extends Service {
                     playing = true;
                     MediaUsage.listening(name);
                     RadioHistory.played(this,url);
+                    RadioExtras.started(this,intent.getStringExtra("logoUuid"));
                     String uuid = intent.getStringExtra("stationuuid");
-                    if (uuid != null) {
+                    if (uuid != null && !reported) {
+                        reported = true;
                         SharedPreferences browser = getSharedPreferences("radio_browser",MODE_PRIVATE);
                         new Thread(() -> {
                             if (browser.getBoolean(RadioBrowser.REPORT,false)) RadioBrowser.reportPlay(uuid);
                         },"radio-popularity").start();
                     }
+                    liveSince = SystemClock.elapsedRealtime();
                     update(R.string.radio_live);
+                    handler.postDelayed(() -> poll(mp),2000);
                 } catch (RuntimeException error) { fail(); }
             });
             player.setOnErrorListener((mp, what, extra) -> {
@@ -94,7 +134,7 @@ public final class RadioService extends Service {
             player.setOnCompletionListener(mp -> { if (mp == player) fail(); });
             MediaUsage.enterRadio();
             measuring = true;
-            player.setDataSource(url);
+            player.setDataSource(intent.getStringExtra("stream"));
             player.prepareAsync();
             handler.postDelayed(this::fail, 30000);
         } catch (Exception error) { fail(); }
@@ -102,7 +142,8 @@ public final class RadioService extends Service {
     }
 
     private void update(int message) {
-        status = tr(message);
+        status = message == R.string.radio_live && !song.isEmpty() ? song
+                : message == R.string.reconnecting_radio ? tr(message,attempts,5) : tr(message);
         Intent open = new Intent(this, RadioActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent show = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE);
         PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, RadioService.class), PendingIntent.FLAG_IMMUTABLE);
@@ -114,11 +155,24 @@ public final class RadioService extends Service {
     }
 
     private void fail() {
+        if (liveSince != 0 && SystemClock.elapsedRealtime()-liveSince > 60000) attempts = 0;
+        if (last != null && RadioExtras.prefs(this).getBoolean("reconnect",true) && attempts < 5) {
+            release();
+            attempts++;
+            update(R.string.reconnecting_radio);
+            handler.postDelayed(() -> {
+                if (last != null && !((AudioManager)getSystemService(AUDIO_SERVICE)).isMusicActive())
+                    connect(last,startId);
+                else stopSelf();
+            },1000L << attempts);
+            return;
+        }
         status = tr(R.string.radio_failed);
         stopSelf();
     }
 
     private void release() {
+        RadioExtras.stopped();
         handler.removeCallbacksAndMessages(null);
         if (player != null) player.release();
         playing = false;
@@ -133,6 +187,7 @@ public final class RadioService extends Service {
     }
 
     @Override public void onDestroy() {
+        last = null;
         active = null;
         release();
         unregisterReceiver(unplug);

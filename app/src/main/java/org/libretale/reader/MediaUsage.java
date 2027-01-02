@@ -16,6 +16,20 @@ final class MediaUsage {
     private static ReaderApplication app;
     private static Handler main;
     private static final AtomicLong bookBytes = new AtomicLong();
+    private static final AtomicLong wifiBooks = new AtomicLong(), mobileBooks = new AtomicLong();
+    static final String WIFI = "usage/wifi/", CELL = "usage/mobile/",
+            RADIO_WIFI = RADIO+"wifi/", RADIO_CELL = RADIO+"mobile/";
+    private static volatile int transport;
+    private static long wifiRadio, mobileRadio;
+
+    private static void network(android.net.NetworkCapabilities caps) {
+        int next = caps == null ? 0 : caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ? 1
+                : caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) ? 2 : 0;
+        synchronized (MediaUsage.class) {
+            if (transport != next && connections > 0) sampleRadio();
+            transport = next;
+        }
+    }
     private static long lastRx, lastBooks, radioBytes;
     private static int connections;
     private static boolean scheduled;
@@ -25,6 +39,16 @@ final class MediaUsage {
     static void init(ReaderApplication application) {
         app = application;
         main = new Handler(Looper.getMainLooper());
+        android.net.ConnectivityManager cm = app.getSystemService(android.net.ConnectivityManager.class);
+        network(cm.getNetworkCapabilities(cm.getActiveNetwork()));
+        cm.registerDefaultNetworkCallback(new android.net.ConnectivityManager.NetworkCallback() {
+            @Override public void onCapabilitiesChanged(android.net.Network n,android.net.NetworkCapabilities caps) {
+                network(caps);
+            }
+            @Override public void onLost(android.net.Network n) {
+                network(cm.getNetworkCapabilities(cm.getActiveNetwork()));
+            }
+        });
         main.post(MediaUsage::flush);
     }
 
@@ -40,7 +64,12 @@ final class MediaUsage {
     static InputStream book(InputStream source) {
         return new FilterInputStream(source) {
             private void count(int size) {
-                if (size > 0 && bookBytes.getAndAdd(size) == 0) schedule();
+                if (size <= 0) return;
+                synchronized (MediaUsage.class) {
+                    if (transport == 1) wifiBooks.addAndGet(size);
+                    if (transport == 2) mobileBooks.addAndGet(size);
+                    if (bookBytes.getAndAdd(size) == 0) schedule();
+                }
             }
             @Override public int read() throws IOException {
                 int value = in.read();
@@ -77,8 +106,12 @@ final class MediaUsage {
     private static void sampleRadio() {
         long current = received();
         long books = bookBytes.get();
-        if (lastRx >= 0 && current >= lastRx)
-            radioBytes += Math.max(0,current-lastRx-(books-lastBooks));
+        if (lastRx >= 0 && current >= lastRx) {
+            long delta = Math.max(0,current-lastRx-(books-lastBooks));
+            radioBytes += delta;
+            if (transport == 1) wifiRadio += delta;
+            if (transport == 2) mobileRadio += delta;
+        }
         lastRx = current;
         lastBooks = books;
     }
@@ -99,6 +132,11 @@ final class MediaUsage {
         long bytes, radio;
         synchronized (MediaUsage.class) {
             if (connections > 0) sampleRadio();
+            add(store,update,WIFI+today,wifiBooks.getAndSet(0));
+            add(store,update,CELL+today,mobileBooks.getAndSet(0));
+            add(store,update,RADIO_WIFI+today,wifiRadio);
+            add(store,update,RADIO_CELL+today,mobileRadio);
+            wifiRadio = mobileRadio = 0;
             bytes = bookBytes.getAndSet(0);
             lastBooks = 0;
             radio = radioBytes;
@@ -137,7 +175,7 @@ final class MediaUsage {
         Snapshot(Map<String,?> entries,LocalDate today) {
             data = entries;
             since = LocalDate.ofEpochDay(entries.get(SINCE) instanceof Long ? (long)entries.get(SINCE) : today.toEpochDay());
-            String[] prefixes = {BOOK,TIME,BYTES};
+            String[] prefixes = {BOOK,TIME,BYTES,WIFI,CELL,RADIO_WIFI,RADIO_CELL};
             for (Map.Entry<String,?> e : entries.entrySet()) {
                 if (!(e.getValue() instanceof Long)) continue;
                 long n = (long)e.getValue();
