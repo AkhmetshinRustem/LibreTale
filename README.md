@@ -6,6 +6,9 @@ LibreTale is an open-source Android audiobook player for readers who have an acc
 
 ## Highlights
 
+- **Your books.** Added books open with the last successful library list for the current account while the app refreshes it. Downloaded totals include the whole shelf. Duration and size are cached and shown beside clock and file icons. TalkBack reads the full labels. A progress bar appears when a listening position can be calculated. Unstarted books have no bar.
+- **Motion and notifications.** Disable screen transitions in appearance settings. High contrast and touch exploration also disable them. Book notifications show the current track when details are enabled. Expand a download notification for track counts.
+
 - **Adaptive controls.** The player shows book and fragment progress together, with the configured skip times on the buttons. Controls wrap on narrow screens. High contrast mode uses solid surfaces and clear outlines.
 
 - **Listening statistics.** Compare audiobook and radio time today, over 7 or 30 days or across all recorded history. See daily activity, rankings and incoming data. Book data counts library responses and audio. Radio data is estimated from app traffic during playback, station checks and directory requests after deducting book data. Tracking starts with version 0.15.0.

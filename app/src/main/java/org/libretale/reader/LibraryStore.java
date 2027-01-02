@@ -69,6 +69,13 @@ final class LibraryStore extends SQLiteOpenHelper {
         write(scope, value, persisted);
     }
 
+    void cacheShelf(String scope,JSONArray entries) {
+        String value=entries.toString();
+        if(value.equals(snapshots.get(scope)))return;
+        snapshots.put(scope,value);
+        write(scope,value,null);
+    }
+
     private void loadMetrics() {
         if (metricsLoaded) return;
         Map<String, ?> saved = legacy.getAll();

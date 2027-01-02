@@ -219,7 +219,7 @@ final class DownloadQueue {
         try {
             if (job.paused) throw new InterruptedException();
             List<Track> tracks = job.client == client && !job.tracks.isEmpty() && !directory.exists()
-                    ? job.tracks : MainActivity.loadTracks(client, job.id, false);
+                    ? job.tracks : MainActivity.loadTracks(client, job.id, false,preferences);
             progress.tracks = tracks.size();
             StringBuilder manifest = new StringBuilder();
             for (Track track : tracks) {
@@ -244,6 +244,8 @@ final class DownloadQueue {
                 }
             }
             JSONArray lengths = new JSONArray();
+            long totalDuration=0;
+            boolean allDurations=true;
             JSONArray names = new JSONArray();
             for (int i = 0; i < tracks.size(); i++) {
                 if (job.paused) throw new InterruptedException();
@@ -269,13 +271,20 @@ final class DownloadQueue {
                     progress.written += destination.length();
                     progress.reusedBytes += destination.length();
                 }
-                lengths.put(audioDuration(destination));
+                int length=audioDuration(destination);
+                lengths.put(length);
+                if(length>0)totalDuration+=length;
+                else allDurations=false;
                 names.put(track.name);
                 progress.completedTracks = i + 1;
             }
             JSONObject complete = new JSONObject(job.book.toString());
+            long measured=allDurations && totalDuration>0 ? totalDuration : job.facts.duration;
             complete.put("directory", job.folder).put("tracks", tracks.size()).put("durations", lengths)
-                    .put("durationMillis", job.facts.duration).put("names", names).put("bytes", progress.written);
+                    .put("durationMillis", measured).put("names", names).put("bytes", progress.written);
+            String key="downloadFacts/"+job.folder+"/";
+            preferences.edit().putLong(key+"stamp",directory.lastModified())
+                    .putLong(key+"duration",measured).putLong(key+"bytes",progress.written).apply();
             handler.post(() -> save(job, complete));
         } catch (Exception error) {
             handler.post(() -> finish(job, false));
@@ -325,6 +334,12 @@ final class DownloadQueue {
         } catch (Exception ignored) {
             return 0;
         }
+    }
+
+    static void forgetMeasurements(SharedPreferences prefs,String folder) {
+        String key="downloadFacts/"+folder+"/";
+        prefs.edit().remove(key+"stamp").remove(key+"bytes").remove(key+"duration")
+                .remove(key+"diskStamp").remove(key+"diskBytes").apply();
     }
 
     static void purge(File directory) {

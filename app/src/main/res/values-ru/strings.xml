@@ -17,7 +17,7 @@
     <string name="ui_saved_sign_in_details_are_unavailable_enter_your">Сохранённые данные недоступны. Введите пароль ещё раз.</string>
     <string name="ui_book_actions">Действия с книгой</string>
     <string name="ui_duration">Длительность\u0020</string>
-    <string name="ui_size">\u0020· Размер\u0020</string>
+    <string name="less_than_one">менее одного</string>
     <string name="ui_book_duration">Длительность книги\u0020</string>
     <string name="ui_approximate_book_duration">Длительность книги примерно\u0020</string>
     <string name="ui_duration_unknown">Длительность неизвестна</string>
@@ -698,4 +698,10 @@
     <string name="near_forget">Прекратить обмен с устройством? Ранее полученные данные сохранятся.</string>
     <string name="near_hint">Нажмите на устройство, чтобы разорвать связь.</string>
     <string name="library_not_connected">Нет подключения к библиотеке. Радио и загруженные книги доступны отдельно.</string>
+    <string name="meter_exact">Прослушано %1$s%%</string>
+    <string name="meter_approx">Прослушано примерно %1$s%%</string>
+    <string name="soft_motion">Плавные переходы между экранами</string>
+    <string name="project_source">Исходный код LibreTale</string>
+    <string name="radio_credit">Каталог интернет-радио</string>
+    <string name="download_count">Фрагменты · %1$d из %2$d</string>
 </resources>

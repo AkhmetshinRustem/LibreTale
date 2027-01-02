@@ -51,14 +51,20 @@ public final class DownloadService extends Service {
         Intent open = new Intent(this, MainActivity.class).setAction(Intent.ACTION_VIEW).putExtra("showDownloads", true);
         PendingIntent tap = PendingIntent.getActivity(this, NOTIFICATION_ID, open,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        Notification.Builder notification = new Notification.Builder(this, CHANNEL)
-                .setSmallIcon(R.drawable.ic_notification_reading)
+        Notification.Builder notification = ReaderDesign.notification(this,CHANNEL,R.drawable.ic_download)
+                .setCategory(Notification.CATEGORY_PROGRESS)
                 .setContentTitle(tr(R.string.downloads_channel))
-                .setContentIntent(tap)
-                .setOnlyAlertOnce(true)
-                .setOngoing(true);
-        if (state != null) notification.setContentText(state.title)
-                .setProgress(100, state.percent(), state.tracks == 0);
+                .setContentIntent(tap);
+        if (state != null) {
+            int percent=state.percent();
+            boolean known=state.expectedBytes>0 || state.tracks>0;
+            String detail=state.title;
+            if(state.tracks>0)detail+="\n"+tr(R.string.download_count,state.completedTracks,state.tracks);
+            if(known)notification.setSubText(percent+"%");
+            notification.setContentText(state.title)
+                    .setStyle(new Notification.BigTextStyle().bigText(detail))
+                    .setProgress(100,percent,!known);
+        }
         return notification.build();
     }
 

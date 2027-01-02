@@ -147,8 +147,10 @@ public final class RadioService extends Service {
         Intent open = new Intent(this, MainActivity.class).putExtra("showRadio",true).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent show = PendingIntent.getActivity(this, 7310, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, RadioService.class), PendingIntent.FLAG_IMMUTABLE);
-        Notification notification = new Notification.Builder(this, "radio").setSmallIcon(R.drawable.ic_notification_reading)
-                .setContentTitle(name).setContentText(status).setContentIntent(show).setOngoing(true)
+        Notification notification = ReaderDesign.notification(this,"radio",R.drawable.ic_radio)
+                .setCategory(Notification.CATEGORY_TRANSPORT).setSubText(tr(R.string.radio))
+                .setContentTitle(name).setContentText(status).setContentIntent(show)
+                .setStyle(new Notification.BigTextStyle().bigText(status))
                 .addAction(new Notification.Action.Builder(null, tr(R.string.radio_stop), stop).build()).build();
         startForeground(7310, notification);
         if (changed != null) changed.run();

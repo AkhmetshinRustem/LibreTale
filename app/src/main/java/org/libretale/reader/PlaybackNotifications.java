@@ -57,6 +57,7 @@ final class PlaybackNotifications {
         JSONObject book = selection();
         boolean playing = playback.prepared && playback.player.isPlaying();
         String state = (service != null) + "/" + visible() + "/" + playing + "/" + (playback.tracks != null)
+                + "/" + playback.track + "/" + preferences.getInt("theme",-1)
                 + "/" + AppLanguage.locale().toLanguageTag()
                 + "/" + preferences.getInt("jump_forward", 30) + "/" + book;
         if (state.equals(lastState)) return;
@@ -99,15 +100,14 @@ final class PlaybackNotifications {
         String suffix = " (" + narrator + ")";
         if (!narrator.isEmpty() && title.endsWith(suffix)) title = title.substring(0, title.length() - suffix.length());
         String byline = author.isEmpty() ? tr(R.string.ui_unknown_author) : author;
-        Notification.Builder builder = new Notification.Builder(context, CHANNEL)
-                .setSmallIcon(R.drawable.ic_notification_reading)
+        Notification.Builder builder = ReaderDesign.notification(context,CHANNEL,R.drawable.ic_notification_reading)
+                .setCategory(Notification.CATEGORY_TRANSPORT)
                 .setContentTitle(details && !title.isEmpty() ? title : context.getString(R.string.app_name))
                 .setContentText(details ? byline : tr(R.string.ui_background_playback))
                 .setContentIntent(open(null))
-                .setOnlyAlertOnce(true)
-                .setShowWhen(false)
-                .setOngoing(true)
                 .setVisibility(details ? Notification.VISIBILITY_PRIVATE : Notification.VISIBILITY_SECRET);
+        if (details && active && playback.tracks.size()>0)
+            builder.setSubText(tr(R.string.ui_track_2)+(playback.track+1)+tr(R.string.ui_of)+playback.tracks.size());
         if (foreground) builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
         if (details && !title.isEmpty()) {
             builder.setStyle(new Notification.DecoratedCustomViewStyle())

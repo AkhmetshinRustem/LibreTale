@@ -13,6 +13,8 @@
 
         <TextView
             android:id="@+id/notification_title"
+            android:textStyle="bold"
+            android:fontFamily="sans-serif-medium"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:ellipsize="end"
@@ -21,6 +23,8 @@
 
         <TextView
             android:id="@+id/notification_byline"
+            android:paddingTop="3dp"
+            android:paddingBottom="4dp"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:ellipsize="end"
@@ -31,11 +35,13 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="48dp"
-        android:gravity="end|center_vertical"
+        android:gravity="start|center_vertical"
         android:orientation="horizontal">
 
         <ImageButton
             android:id="@+id/notification_play"
+            android:background="@drawable/notification_play_surface"
+            android:tint="#162D26"
             style="@style/NotificationControl"
             android:contentDescription="@string/ui_play" />
         <ImageButton

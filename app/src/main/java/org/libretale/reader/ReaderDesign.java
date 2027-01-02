@@ -10,6 +10,74 @@ import android.widget.TextView;
 final class ReaderDesign {
     private ReaderDesign() {}
 
+    static void enter(View view,ReaderTheme theme,int distance) {
+        android.content.Context context=view.getContext();
+        android.view.accessibility.AccessibilityManager manager=context.getSystemService(
+                android.view.accessibility.AccessibilityManager.class);
+        if(theme.contrast || (manager!=null && manager.isTouchExplorationEnabled())
+                || !android.animation.ValueAnimator.areAnimatorsEnabled()
+                || !context.getSharedPreferences("reader",0).getBoolean("soft_motion",true))return;
+        view.setTranslationY(distance);
+        view.animate().translationY(0).setDuration(155)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+    }
+
+    // Inside the app use the current palette. Let Android deliver notices over dialogs
+    // or while the activity is in the background, without opening a new window.
+    static void notice(android.app.Activity host,ReaderTheme theme,CharSequence value) {
+        android.view.accessibility.AccessibilityManager manager=host.getSystemService(
+                android.view.accessibility.AccessibilityManager.class);
+        View content=host.findViewById(android.R.id.content);
+        if(!host.hasWindowFocus() || !(content instanceof android.widget.FrameLayout)
+                || (manager!=null && manager.isTouchExplorationEnabled())) {
+            android.widget.Toast.makeText(host.getApplicationContext(),value,android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        android.widget.FrameLayout frame=(android.widget.FrameLayout)content;
+        String tag="LibreTale.notice";
+        View previous=frame.findViewWithTag(tag);
+        if(previous!=null)frame.removeView(previous);
+        android.content.SharedPreferences prefs=host.getSharedPreferences("reader",0);
+        float unit=host.getResources().getDisplayMetrics().density*prefs.getFloat("interface_scale",1f);
+        int space=Math.round(14*unit);
+        TextView label=new TextView(host);
+        label.setTag(tag);
+        label.setTextColor(theme.ink);
+        label.setTextSize(15*prefs.getFloat("font_scale",1f));
+        if(prefs.getBoolean("bold_text",false))label.setTypeface(Typeface.DEFAULT_BOLD);
+        label.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        label.setPadding(space,space,space,space);
+        label.setBackground(panel(theme,Math.round(18*unit),Math.max(1,Math.round(unit)),true));
+        Drawable icon=host.getDrawable(R.drawable.ic_info).mutate();
+        icon.setTint(theme.accent);
+        icon.setBounds(0,0,Math.round(21*unit),Math.round(21*unit));
+        label.setCompoundDrawablesRelative(icon,null,null,null);
+        label.setCompoundDrawablePadding(Math.round(10*unit));
+        label.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        lift(label,theme,Math.round(7*unit),true);
+        android.widget.FrameLayout.LayoutParams lp=new android.widget.FrameLayout.LayoutParams(-2,-2,
+                android.view.Gravity.TOP|android.view.Gravity.CENTER_HORIZONTAL);
+        android.view.WindowInsets insets=frame.getRootWindowInsets();
+        android.graphics.Insets bars=insets==null?android.graphics.Insets.NONE:
+                insets.getInsets(android.view.WindowInsets.Type.systemBars()|android.view.WindowInsets.Type.displayCutout());
+        lp.setMargins(space+bars.left,space+bars.top,space+bars.right,space);
+        frame.addView(label,lp);
+        label.setText(value);
+        enter(label,theme,-space);
+        label.setOnClickListener(v->frame.removeView(v));
+        int timeout=manager==null?3500:manager.getRecommendedTimeoutMillis(3500,
+                android.view.accessibility.AccessibilityManager.FLAG_CONTENT_TEXT);
+        label.postDelayed(()->frame.removeView(label),timeout);
+    }
+
+    static android.app.Notification.Builder notification(android.content.Context context,String channel,int icon) {
+        android.content.SharedPreferences prefs=context.getSharedPreferences("reader",0);
+        ReaderTheme theme=new ReaderTheme(ReaderTheme.fromStoredSelection(prefs.getInt("theme",-1)),
+                prefs.getBoolean("high_contrast",false));
+        return new android.app.Notification.Builder(context,channel).setSmallIcon(icon)
+                .setColor(theme.accent).setOnlyAlertOnce(true).setShowWhen(false).setOngoing(true);
+    }
+
     static GradientDrawable panel(ReaderTheme t,int radius,int unit,boolean prominent) {
         GradientDrawable d=new GradientDrawable(GradientDrawable.Orientation.TL_BR,
                 new int[]{prominent?t.highlight():t.raised(),t.surface});

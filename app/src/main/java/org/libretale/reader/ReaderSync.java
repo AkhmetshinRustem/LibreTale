@@ -92,6 +92,7 @@ final class ReaderSync {
                     String base=prefix+id;
                     updates.put(base+"/track",(long)track);
                     updates.put(base+"/position",(long)position);
+                    updates.put(base+"/meterDone",0L);
                     updates.put(base+"/pausedAt",timestamp);
                     updates.put(base+"/updated",timestamp);
                     local.put(id,item);

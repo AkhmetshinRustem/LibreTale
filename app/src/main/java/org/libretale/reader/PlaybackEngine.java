@@ -84,6 +84,7 @@ final class PlaybackEngine {
     private java.util.concurrent.Future<?> audioLoad;
     String bookTitle;
     String bookKey;
+    final PlaybackProgress.Window timeline=new PlaybackProgress.Window();
     String listeningAccount;
     int track;
     boolean prepared;
@@ -160,7 +161,10 @@ final class PlaybackEngine {
             notifications.select(null);
             mediaSession.setActive(false);
             store.update(scope,id,null,Integer.MAX_VALUE,ok -> {
-                if (ok) audioWorker.execute(() -> DownloadQueue.purge(dir));
+                if (ok) audioWorker.execute(() -> {
+                    DownloadQueue.purge(dir);
+                    DownloadQueue.forgetMeasurements(preferences,folder);
+                });
             });
             updatePlayer();
             return true;
@@ -376,10 +380,10 @@ final class PlaybackEngine {
                 if (duration > 0 && (growingAudio == null || tracks.get(track).duration <= 0)) {
                     tracks.get(track).duration = duration;
                 }
-                long totalDuration = trackDuration();
                 String durationKey = catalogKey + "/duration";
-                if (totalDuration > 0 && preferences.getLong(durationKey, 0) == 0) {
-                    preferences.edit().putLong(durationKey, totalDuration).apply();
+                if (preferences.getLong(durationKey,0)<=0) {
+                    long totalDuration=timeline.read(tracks,track,0,tracks.get(track).duration,0).duration;
+                    if(totalDuration>0)preferences.edit().putLong(durationKey,totalDuration).apply();
                 }
                 initialPosition = start > 0
                         ? (growingAudio == null && duration > 0 ? Math.min(start, duration - 1) : start)
@@ -396,6 +400,7 @@ final class PlaybackEngine {
             });
             next.setOnCompletionListener(done -> {
                 if (player != done) return;
+                if (track == tracks.size()-1) setBookFinished(true);
                 if (removeFinishedCopy()) return;
                 if (track + 1 < tracks.size() && preferences.getBoolean("auto_next", true)) selectTrack(track + 1, true);
                 else {
@@ -464,6 +469,7 @@ final class PlaybackEngine {
         ducked = false;
         adjustAudio();
         player.start();
+        setBookFinished(false);
         prefetchNext();
         listeningSince = android.os.SystemClock.elapsedRealtime();
         applySpeed();
@@ -529,6 +535,7 @@ final class PlaybackEngine {
             return;
         }
         savePosition();
+        setBookFinished(false);
         track = index;
         writePosition(0, 0);
         prepare(0, play);
@@ -543,6 +550,7 @@ final class PlaybackEngine {
         int duration = player.getDuration();
         if (duration <= 0) return;
         initialPosition = -1;
+        if(position>0)setBookFinished(false);
         setPauseTime(0);
         player.seekTo(Math.min(Math.max(position, 0), duration));
         updatePlayer();
@@ -573,6 +581,11 @@ final class PlaybackEngine {
         return total;
     }
 
+    int currentBookPosition() {
+        if(initialPosition>=0)return initialPosition;
+        return prepared?player.getCurrentPosition():savedPosition();
+    }
+
     int savedTrack() { return (int) store.getLong(bookKey + "/track", 0); }
     int savedPosition() { return (int) store.getLong(bookKey + "/position", 0); }
 
@@ -580,10 +593,29 @@ final class PlaybackEngine {
         store.updateMetrics(java.util.Collections.singletonMap(bookKey + "/pausedAt", millis));
     }
 
+    private void setBookFinished(boolean finished) {
+        if (bookKey==null) return;
+        String key=bookKey+"/meterDone";
+        if ((store.getLong(key,0)!=0)!=finished)
+            store.updateMetrics(java.util.Collections.singletonMap(key,finished?1L:0L));
+    }
+
+    private void putChanged(java.util.Map<String,Object> values,String suffix,long value) {
+        if(store.getLong(bookKey+suffix,Long.MIN_VALUE)!=value)values.put(bookKey+suffix,value);
+    }
+
     private void writePosition(int position, long millis) {
         java.util.Map<String, Object> values = new java.util.HashMap<>();
         if (track != savedTrack() || position != store.getLong(bookKey + "/position",-1) || (millis == 0 && position == 0 && store.getLong(bookKey + "/pausedAt",0) != 0))
             values.put(bookKey + "/updated",System.currentTimeMillis());
+        if (tracks!=null && track>=0 && track<tracks.size()) {
+            PlaybackProgress p=timeline.read(tracks,track,0,tracks.get(track).duration,0);
+            putChanged(values,"/meterCount",tracks.size());
+            putChanged(values,"/meterIndex",track);
+            putChanged(values,"/meterBefore",p.elapsed);
+            putChanged(values,"/meterLength",tracks.get(track).duration);
+            putChanged(values,"/meterTotal",p.duration);
+        }
         values.put(bookKey + "/track", track);
         values.put(bookKey + "/position", position);
         values.put(bookKey + "/pausedAt", millis);

@@ -269,10 +269,13 @@ public final class MainActivity extends Activity {
             bars.setSystemBarsAppearance(palette.light ? lightBars : 0, lightBars);
         }
         shell.requestApplyInsets();
+        if (!title.isEmpty() && !title.contentEquals(getTitle()==null?"":getTitle()))
+            ReaderDesign.enter(page,palette,dp(7));
         setTitle(title);
         if (!title.isEmpty()) screenHeading(title);
         if (!subtitle.isEmpty()) text(subtitle, 16, false).setTextColor(MUTED);
-        status = text("", 17, false);
+        status = text("", 16, false);
+        styleNotice(status,R.drawable.ic_info);
         reconnectAction = null;
         statusAction = null;
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -461,7 +464,12 @@ public final class MainActivity extends Activity {
         private String byline;
         private final TextView headline;
         private final TextView details;
-        private final TextView fixedMetadata;
+        private final TextView durationValue, sizeValue;
+        private final android.widget.ProgressBar meter;
+        private String meterKey;
+        private String spokenDetails;
+        private int lastMeter=Integer.MIN_VALUE;
+        private JSONObject offlineBook;
 
         BookRow(Runnable open) {
             super(MainActivity.this);
@@ -487,13 +495,34 @@ public final class MainActivity extends Activity {
             details.setPadding(0, dp(4), 0, 0);
             details.setLineSpacing(dp(2), 1f);
             labels.addView(details);
-            fixedMetadata = caption("", 13, TEAL);
-            fixedMetadata.setFontFeatureSettings("'tnum'");
-            fixedMetadata.setPadding(0, dp(4), 0, 0);
-            // Reserve room before asynchronously loaded metadata arrives, without clipping large fonts.
-            fixedMetadata.setMinLines(2);
-            labels.addView(fixedMetadata);
+            durationValue = metadataValue(R.drawable.ic_meta_duration);
+            sizeValue = metadataValue(R.drawable.ic_meta_bytes);
+            LinearLayout values = new LinearLayout(MainActivity.this) {
+                @Override protected void onMeasure(int width, int height) {
+                    // Use a fixed sample so loading the values does not move the rows.
+                    float needed = durationValue.getPaint().measureText("≈ 888:88:88")
+                            + sizeValue.getPaint().measureText("88 888,8 МБ") + dp(64);
+                    setOrientation(MeasureSpec.getSize(width) < needed ? VERTICAL : HORIZONTAL);
+                    super.onMeasure(width,height);
+                }
+            };
+            values.addView(durationValue,-2,-2);
+            values.addView(sizeValue,-2,-2);
+            labels.addView(values,-1,-2);
+            meter=statsBar(labels);
+            ReaderDesign.progress(meter,palette,dp(4));
+            meter.setVisibility(GONE);
             addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+
+        private TextView metadataValue(int art) {
+            TextView value=caption("",14,TEAL);
+            value.setFontFeatureSettings("'tnum'");
+            value.setGravity(Gravity.CENTER_VERTICAL);
+            value.setCompoundDrawablesRelative(tintedIcon(art,TEAL,17),null,null,null);
+            value.setCompoundDrawablePadding(dp(5));
+            value.setPaddingRelative(0,dp(4),dp(10),0);
+            return value;
         }
 
         void addShelfMenu(Runnable menu, boolean handleTouch) {
@@ -518,6 +547,10 @@ public final class MainActivity extends Activity {
 
         void bind(BookEntry entry, BookFacts localFacts) {
             book = entry;
+            meterKey=positionKey(book.id);
+            if(!book.id.isEmpty() && (book.facts.duration>0 || book.facts.bytes>0))
+                rememberFacts(catalogKey(book.id),book.facts);
+            offlineBook=null;
             local = localFacts;
             String title = book.title;
             int split = title.indexOf(" - ");
@@ -544,13 +577,64 @@ public final class MainActivity extends Activity {
             String duration = facts.duration > 0 ? time(facts.duration)
                     : approximate > 0 ? "≈ " + time(approximate) : "—";
             String size = facts.bytes > 0 ? megabytes(facts.bytes) : "—";
-            String metadata = tr(R.string.ui_duration) + duration + tr(R.string.ui_size) + size;
-            if (!metadata.contentEquals(fixedMetadata.getText())) fixedMetadata.setText(metadata);
+            if (!duration.contentEquals(durationValue.getText())) durationValue.setText(duration);
+            if (!size.contentEquals(sizeValue.getText())) sizeValue.setText(size);
             String spoken = book.title + ". "
                     + (facts.duration > 0 ? tr(R.string.ui_book_duration) + spokenTime(facts.duration)
                     : approximate > 0 ? tr(R.string.ui_approximate_book_duration) + spokenTime(approximate) : tr(R.string.ui_duration_unknown))
                     + ". " + (facts.bytes > 0 ? tr(R.string.ui_book_size) + size : tr(R.string.ui_size_unknown));
-            if (!spoken.equals(getContentDescription())) setContentDescription(spoken);
+            spokenDetails=spoken;
+            lastMeter=Integer.MIN_VALUE;
+            updateMeter(facts.duration);
+        }
+
+        void updateMeter(long total) {
+            LibraryStore store=((ReaderApplication)getApplication()).libraryStore();
+            boolean live=meterKey.equals(playback.bookKey) && playback.tracks!=null
+                    && playback.track>=0 && playback.track<playback.tracks.size();
+            int index=live?playback.track:(int)store.getLong(meterKey+"/track",0);
+            long pos=live ? playback.currentBookPosition()
+                    :store.getLong(meterKey+"/position",0);
+            int level=0;
+            if(store.getLong(meterKey+"/meterDone",0)!=0) level=1000;
+            else if(index>0 || pos>0) {
+                int count=(int)store.getLong(meterKey+"/meterCount",0);
+                long before=index==0?0:-1, length=0;
+                if(live) {
+                    count=playback.tracks.size();
+                    length=playback.tracks.get(index).duration;
+                    PlaybackProgress p=playback.timeline.read(playback.tracks,index,0,length,total);
+                    before=p.elapsed;
+                    total=p.duration;
+                } else if(index==store.getLong(meterKey+"/meterIndex",-1)) {
+                    before=store.getLong(meterKey+"/meterBefore",before);
+                    length=store.getLong(meterKey+"/meterLength",0);
+                    long known=store.getLong(meterKey+"/meterTotal",0);
+                    if(known>0) total=known;
+                }
+                if(!live && offlineBook!=null) {
+                    count=offlineBook.optInt("tracks",count);
+                    JSONArray lengths=offlineBook.optJSONArray("durations");
+                    if(lengths!=null && index>=0 && index<lengths.length()) {
+                        length=lengths.optLong(index);
+                        long sum=0;
+                        for(int i=0;i<index;i++) {
+                            long duration=lengths.optLong(i);
+                            if(duration<=0){sum=-1;break;}
+                            sum+=duration;
+                        }
+                        if(sum>=0) before=sum;
+                    }
+                }
+                level=BookMeter.value(index,pos,count,before,length,total);
+            }
+            if(level==lastMeter)return;
+            lastMeter=level;
+            meter.setVisibility(level==0?GONE:VISIBLE);
+            meter.setProgress(Math.abs(level));
+            String percent=Math.abs(level)<10?tr(R.string.less_than_one):String.valueOf(Math.abs(level)/10);
+            String spoken=spokenDetails+(level==0?"":". "+tr(level<0?R.string.meter_approx:R.string.meter_exact,percent));
+            if(!spoken.equals(getContentDescription()))setContentDescription(spoken);
         }
 
         @Override protected void onAttachedToWindow() {
@@ -591,6 +675,16 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1,-2);
         params.bottomMargin = dp(4);
         page.addView(reconnectAction,page.indexOfChild(status) + 1,params);
+    }
+
+    private void styleNotice(TextView notice,int art) {
+        notice.setBackground(ReaderDesign.panel(palette,dp(16),dp(1),false));
+        notice.setPaddingRelative(dp(13),dp(12),dp(13),dp(12));
+        notice.setCompoundDrawablesRelative(tintedIcon(art,TEAL,21),null,null,null);
+        notice.setCompoundDrawablePadding(dp(10));
+        notice.setGravity(Gravity.CENTER_VERTICAL);
+        notice.setLineSpacing(dp(2),1f);
+        ReaderDesign.lift(notice,palette,dp(2),false);
     }
 
     private void message(String value) {
@@ -1819,7 +1913,7 @@ public final class MainActivity extends Activity {
                     return;
                 }
                 if (root == owner && !isDestroyed()) message(tr(label));
-                else android.widget.Toast.makeText(getApplicationContext(),tr(label),android.widget.Toast.LENGTH_LONG).show();
+                else ReaderDesign.notice(MainActivity.this,palette,tr(label));
             });
         });
     }
@@ -2021,7 +2115,20 @@ public final class MainActivity extends Activity {
         shelfWorker.execute(() -> {
             long bytes=0;
             File[] folders=getFilesDir().listFiles((parent,name) -> name.startsWith("audio-"));
-            if (folders!=null) for(File folder:folders) bytes+=folderSize(folder);
+            if (folders!=null) for(File folder:folders) {
+                String key="downloadFacts/"+folder.getName().substring(6)+"/";
+                long stamp=folder.lastModified();
+                long savedSize=preferences.getLong(key+"diskBytes",-1);
+                if(stamp>0 && stamp==preferences.getLong(key+"diskStamp",-1) && savedSize>=0) {
+                    bytes+=savedSize;
+                } else {
+                    long measured=folderSize(folder);
+                    bytes+=measured;
+                    // Cache completed folders only. In-progress files can grow without a directory change.
+                    if(stamp>0 && stamp==folder.lastModified() && stamp==preferences.getLong(key+"stamp",-1))
+                        preferences.edit().putLong(key+"diskBytes",measured).putLong(key+"diskStamp",stamp).apply();
+                }
+            }
             String downloaded=storageSize(bytes), temp=storageSize(folderSize(cache)),
                     free=storageSize(getFilesDir().getUsableSpace());
             handler.post(() -> {
@@ -2148,13 +2255,43 @@ public final class MainActivity extends Activity {
         append(footer,0);
     }
 
+    private TextView article(LinearLayout card,String content) {
+        TextView description=statsText(card,content,16,INK);
+        description.setLineSpacing(dp(2),1.04f);
+        return description;
+    }
+
+    private void articleLink(LinearLayout card,int label,int icon,Runnable action) {
+        Button link=button(tr(label),false,action);
+        link.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+        link.setCompoundDrawablePadding(dp(10));
+        link.setCompoundDrawablesRelative(tintedIcon(icon,TEAL,20),null,
+                tintedIcon(R.drawable.ic_catalog_next,TEAL,16),null);
+        LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,-2);
+        params.topMargin=dp(7);
+        card.addView(link,params);
+    }
+
+    private String distributionTerms() {
+        return tr(R.string.ui_libretale_is_an_open_source_app_distributed_under)
+                + tr(R.string.ui_gnu_general_public_license_version_3_gplv3_the);
+    }
+
     private void about() {
         screen(tr(R.string.about_app), "");
-        text(tr(R.string.about_description), 16, false);
-        text(tr(R.string.ui_libretale_license), 19, true);
-        text(tr(R.string.ui_libretale_is_an_open_source_app_distributed_under)
-                + tr(R.string.ui_gnu_general_public_license_version_3_gplv3_the), 16, false);
-        action(tr(R.string.about_github), false,
+        LinearLayout hero=statsCard(R.string.app_name,R.drawable.ic_notification_reading);
+        hero.setBackground(ReaderDesign.panel(palette,dp(21),dp(1),true));
+        ReaderDesign.lift(hero,palette,dp(4),true);
+        TextView brand=(TextView)hero.getChildAt(0);
+        brand.setText(tr(R.string.about_build,tr(R.string.app_name),appVersion()));
+        brand.setTextSize(fontSize(21));
+        article(hero,tr(R.string.about_description));
+        articleLink(hero,R.string.check_update,R.drawable.ic_download,this::checkUpdates);
+        LinearLayout links=statsCard(R.string.ui_libretale_license,R.drawable.ic_info);
+        article(links,distributionTerms());
+        articleLink(links,R.string.project_source,R.drawable.ic_shelf_library,
+                () -> openDescriptionSource("https://github.com/AkhmetshinRustem/LibreTale"));
+        articleLink(links,R.string.about_github,R.drawable.ic_author_books,
                 () -> openDescriptionSource("https://github.com/AkhmetshinRustem?tab=repositories"));
         settingsFooter();
         navigation();
@@ -2183,26 +2320,39 @@ public final class MainActivity extends Activity {
 
     private void licenses() {
         screen(tr(R.string.ui_license_and_book_rights), "");
-        text(tr(R.string.ui_libretale_license), 19, true);
-        text(tr(R.string.ui_libretale_is_an_open_source_app_distributed_under)
-                + tr(R.string.ui_gnu_general_public_license_version_3_gplv3_the), 16, false);
-        action(tr(R.string.ui_read_gplv3), false, () -> licenseText(tr(R.string.ui_gplv3_license), "GPL-3.0.txt"));
-
-        text(tr(R.string.ui_book_rights), 19, true);
-        text(tr(R.string.ui_libretale_plays_audiobooks_available_through_the_connected_library)
+        LinearLayout app=statsCard(R.string.ui_libretale_license,R.drawable.ic_notification_reading);
+        article(app,distributionTerms());
+        articleLink(app,R.string.ui_read_gplv3,R.drawable.ic_meta_bytes,
+                () -> licenseText(tr(R.string.ui_gplv3_license),"GPL-3.0.txt"));
+        LinearLayout books=statsCard(R.string.ui_book_rights,R.drawable.ic_shelf_book);
+        article(books,tr(R.string.ui_libretale_plays_audiobooks_available_through_the_connected_library)
                 + tr(R.string.ui_applies_to_the_app_the_terms_of_use)
                 + tr(R.string.ui_are_set_by_their_rights_holders_and_the)
-                + tr(R.string.ui_for_offline_listening_does_not_grant_the_right), 16, false);
-
-        text(tr(R.string.ui_third_party_credits), 19, true);
-        text(tr(R.string.ui_alexander_linkov_kvark128_created_the_lkf_project_libretale)
+                + tr(R.string.ui_for_offline_listening_does_not_grant_the_right));
+        LinearLayout decoder=statsCard(R.string.ui_third_party_credits,R.drawable.ic_info);
+        article(decoder,tr(R.string.ui_alexander_linkov_kvark128_created_the_lkf_project_libretale)
                 + tr(R.string.ui_the_decoder_from_lkf_v0_1_0_to)
-                + tr(R.string.ui_the_decoder_is_distributed_under_the_mit_license), 16, false);
-        action(tr(R.string.ui_open_the_lkf_project), false,
+                + tr(R.string.ui_the_decoder_is_distributed_under_the_mit_license));
+        articleLink(decoder,R.string.ui_read_the_lkf_decoder_mit_license,R.drawable.ic_meta_bytes,
+                () -> licenseText(tr(R.string.ui_lkf_decoder_mit_license),"LKF-LICENSE.txt"));
+        articleLink(decoder,R.string.ui_open_the_lkf_project,R.drawable.ic_radio_globe,
                 () -> openDescriptionSource("https://github.com/kvark128/lkf"));
-        action(tr(R.string.ui_read_the_lkf_decoder_mit_license), false,
-                () -> licenseText(tr(R.string.ui_lkf_decoder_mit_license), "LKF-LICENSE.txt"));
+        LinearLayout directory=statsCard(R.string.radio_credit,R.drawable.ic_radio);
+        Button browser=button("Radio Browser",false,() -> openDescriptionSource("https://www.radio-browser.info/"));
+        browser.setCompoundDrawablesRelative(tintedIcon(R.drawable.ic_radio_globe,TEAL,20),null,
+                tintedIcon(R.drawable.ic_catalog_next,TEAL,16),null);
+        directory.addView(browser,-1,-2);
         navigation();
+    }
+
+    private void licenseParagraph(String value) {
+        boolean heading=value.length()<115 && !value.contains("\n")
+                && (value.matches("[0-9]+\\. .*") || value.equals(value.toUpperCase(java.util.Locale.ROOT))
+                    || value.equals("Preamble") || value.equals("MIT License"));
+        TextView line=text(value,heading?17:15,heading);
+        line.setLineSpacing(dp(2),1.05f);
+        line.setPaddingRelative(dp(6),dp(7),dp(6),dp(4));
+        if(heading)line.setBackground(ReaderDesign.panel(palette,dp(10),dp(1),false));
     }
 
     private void licenseText(String title, String asset) {
@@ -2216,11 +2366,11 @@ public final class MainActivity extends Activity {
                     if (paragraph.length() > 0) paragraph.append('\n');
                     paragraph.append(line);
                 } else if (paragraph.length() > 0) {
-                    text(paragraph.toString().trim(), 15, false);
+                    licenseParagraph(paragraph.toString().trim());
                     paragraph.setLength(0);
                 }
             }
-            if (paragraph.length() > 0) text(paragraph.toString().trim(), 15, false);
+            if (paragraph.length() > 0) licenseParagraph(paragraph.toString().trim());
         } catch (IOException error) {
             text(tr(R.string.ui_could_not_open_the_license_text), 16, false);
         }
@@ -2276,6 +2426,7 @@ public final class MainActivity extends Activity {
             preferences.edit().remove("font_scale").remove("interface_scale").apply();
             appearanceSettings();
         });
+        settingSwitch(tr(R.string.soft_motion),"soft_motion",true,() -> {});
         settingSwitch(tr(R.string.ui_bold_text), "bold_text", false, this::appearanceSettings);
         settingSwitch(tr(R.string.ui_show_logos_ratings_and_reviews), "logos_reviews", true, () -> {});
         text(tr(R.string.ui_reviews_are_loaded_from_the_logos_website_using), 13, false).setTextColor(MUTED);
@@ -2756,7 +2907,19 @@ public final class MainActivity extends Activity {
             for (int i = 0; i < saved.length(); i++) {
                 if (Thread.currentThread().isInterrupted()) return;
                 JSONObject book = saved.optJSONObject(i);
-                if (book != null) bytes += downloadedFiles(book).bytes;
+                if (book != null) {
+                    String cache="downloadFacts/"+book.optString("directory")+"/";
+                    File dir=new File(getFilesDir(),"audio-"+book.optString("directory"));
+                    long stamp=dir.lastModified();
+                    long stored=preferences.getLong(cache+"bytes",0);
+                    if(stamp>0 && stored>0 && preferences.getLong(cache+"stamp",-1)==stamp)bytes+=stored;
+                    else {
+                        DownloadFiles files=downloadedFiles(book);
+                        bytes+=files.bytes;
+                        if(files.complete && stamp>0 && stamp==dir.lastModified())
+                            preferences.edit().putLong(cache+"stamp",stamp).putLong(cache+"bytes",files.bytes).apply();
+                    }
+                }
             }
             String size = storageSize(bytes);
             handler.post(() -> {
@@ -3001,9 +3164,27 @@ public final class MainActivity extends Activity {
         return list;
     }
 
+    private ArrayList<BookEntry> issuedBooks(JSONArray snapshot) {
+        java.util.LinkedHashMap<String,BookEntry> combined=new java.util.LinkedHashMap<>();
+        java.util.Set<String> removed=bookIds(records("removed"));
+        for(JSONArray source:new JSONArray[]{records("added"),snapshot}) {
+            for(int i=0;i<source.length();i++) {
+                JSONObject item=source.optJSONObject(i);
+                if(item==null)continue;
+                String id=item.optString("id");
+                if(id.isEmpty() || removed.contains(id))continue;
+                BookEntry prior=combined.get(id);
+                String title=prior==null?item.optString("title"):prior.title;
+                combined.put(id,new BookEntry(id,title,new BookFacts(item.optLong("durationMillis"),item.optLong("bytes"))));
+            }
+        }
+        return new ArrayList<>(combined.values());
+    }
+
     private void loadBookList(String id, boolean borrow, BookAdapter adapter) {
         Daisy client = library;
         LinearLayout current = root;
+        String scope=recordKey("issuedCache");
         Runnable retry = () -> loadBookList(id, borrow, adapter);
         if (!hasNetwork()) {
             libraryFailure(null, retry);
@@ -3023,6 +3204,29 @@ public final class MainActivity extends Activity {
             }
             handler.post(() -> {
                 if (root != current || library != client || isDestroyed()) return;
+                if(!borrow && "issued".equals(id)) {
+                    if(!scope.equals(recordKey("issuedCache")))return;
+                    JSONArray snapshot=new JSONArray();
+                    for(BookEntry book:books) {
+                        if(book.id.isEmpty())continue;
+                        JSONObject item=new JSONObject();
+                        try {
+                            item.put("id",book.id).put("title",book.title);
+                            if(book.facts.duration>0)item.put("durationMillis",book.facts.duration);
+                            if(book.facts.bytes>0)item.put("bytes",book.facts.bytes);
+                        } catch(org.json.JSONException impossible){throw new IllegalStateException(impossible);}
+                        snapshot.put(item);
+                    }
+                    ((ReaderApplication)getApplication()).libraryStore().cacheShelf(scope,snapshot);
+                    ArrayList<BookEntry> updated=issuedBooks(snapshot);
+                    adapter.setNotifyOnChange(false);
+                    adapter.clear();
+                    adapter.addAll(updated);
+                    adapter.notifyDataSetChanged();
+                    if(shelfTotals!=null)shelfTotals.loadAdded(adapter,true);
+                    message(adapter.isEmpty()?tr(R.string.ui_no_books_found):"");
+                    return;
+                }
                 java.util.Set<String> displayed = new java.util.HashSet<>();
                 for (int i = 0; i < adapter.getCount(); i++) displayed.add(adapter.getItem(i).id);
                 java.util.Set<String> removed = borrow ? java.util.Collections.emptySet() : bookIds(records("removed"));
@@ -3092,6 +3296,11 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private String positionKey(String id) {
+        return (preferences.getBoolean("legacy_position", !preferences.contains("accounts"))
+                ? "position/"+preferences.getString("address","") : recordKey("playback"))+"/"+id;
+    }
+
     private String recordKey(String type) {
         return type + "/" + preferences.getString("address", "") + "/" + preferences.getString("name", "");
     }
@@ -3139,7 +3348,6 @@ public final class MainActivity extends Activity {
         selectedTab = 1;
         shelfTab = kind;
         screen(tr(R.string.ui_my_books), "");
-        mountConnectionNotice();
         LinearLayout tabs = row();
         tabs.setPadding(dp(4),dp(4),dp(4),dp(4));
         tabs.setBackground(ReaderDesign.panel(palette,dp(17),dp(1),false));
@@ -3162,6 +3370,9 @@ public final class MainActivity extends Activity {
             tabs.addView(item,new LinearLayout.LayoutParams(0,-1,1));
         }
         append(tabs, 6);
+        page.removeView(status);
+        append(status,6);
+        mountConnectionNotice();
         TextView totalsLabel = text("", 13, false);
         totalsLabel.setTextColor(MUTED);
         totalsLabel.setMinLines(2);
@@ -3223,27 +3434,46 @@ public final class MainActivity extends Activity {
             }
             JSONArray saved = records("downloads");
             List<Runnable> readDownloads = new ArrayList<>();
-            if (saved.length() == 0 && downloadDetail == null && waiting.isEmpty()) message(tr(R.string.ui_no_downloaded_books_yet));
+            if (saved.length() == 0 && downloadDetail == null && waiting.isEmpty()) {
+                totalsLabel.setVisibility(View.GONE);
+                TextView empty=text(tr(R.string.ui_no_downloaded_books_yet),16,false);
+                styleNotice(empty,R.drawable.ic_download);
+            }
             for (int i = 0; i < saved.length(); i++) {
                 JSONObject book = saved.optJSONObject(i);
                 if (book != null) {
                     BookEntry entry = new BookEntry(book.optString("id"), book.optString("title"));
-                    long size = book.optLong("bytes", -1);
-                    long duration = downloadedDuration(book);
+                    String cache="downloadFacts/"+book.optString("directory")+"/";
+                    long size=preferences.getLong(cache+"bytes",book.optLong("bytes",-1));
+                    long duration=preferences.getLong(cache+"duration",0);
+                    if(duration<=0)duration=downloadedDuration(book);
                     BookRow item = bookRow(entry, new BookFacts(duration, size), () -> openDownloaded(book));
+                    item.offlineBook=book;
+                    item.updateMeter(duration);
                     item.addShelfMenu(() -> shelfBookMenu(entry, book), true);
                     append(item, 3);
                     BookFacts known = item.facts();
-                    totals.put(entry.id, BookFacts.UNKNOWN);
-                    totals.pendingSizes++;
+                    rememberFacts(catalogKey(entry.id),known);
+                    totals.put(entry.id,known);
+                    if(known.bytes<=0)totals.pendingSizes++;
                     String key = catalogKey(entry.id);
                     readDownloads.add(() -> {
+                        File folder=new File(getFilesDir(),"audio-"+book.optString("directory"));
+                        long stamp=folder.lastModified();
+                        if(stamp>0 && known.complete() && preferences.getLong(cache+"stamp",-1)==stamp
+                                && preferences.getLong(cache+"bytes",0)==known.bytes)return;
                         DownloadFiles files = downloadedFiles(book);
                         long measured = !files.complete ? 0 : known.duration > 0
                                 ? known.duration : measureDownloadedDuration(book);
+                        if(files.complete && stamp>0 && stamp==folder.lastModified()) {
+                            preferences.edit().putLong(cache+"stamp",stamp).putLong(cache+"bytes",files.bytes)
+                                    .putLong(cache+"duration",measured).apply();
+                        } else if(!files.complete) {
+                            preferences.edit().remove(cache+"stamp").remove(cache+"bytes").remove(cache+"duration").apply();
+                        }
                         handler.post(() -> {
                             if (shelfTotals != totals) return;
-                            totals.pendingSizes--;
+                            if(known.bytes<=0)totals.pendingSizes--;
                             BookFacts local = new BookFacts(measured, files.bytes);
                             totals.put(entry.id, local);
                             totals.refresh();
@@ -3264,14 +3494,10 @@ public final class MainActivity extends Activity {
                 });
             }
         } else {
-            JSONArray local = records("added");
-            ArrayList<BookEntry> books = new ArrayList<>();
-            for (int i = 0; i < local.length(); i++) {
-                JSONObject item = local.optJSONObject(i);
-                if (item != null) books.add(new BookEntry(item.optString("id"), item.optString("title")));
-            }
+            JSONArray snapshot=records("issuedCache");
+            ArrayList<BookEntry> books=issuedBooks(snapshot);
             android.widget.ListView list = showBookList("issued", false, books);
-            totals.loadAdded((BookAdapter) list.getAdapter(), false);
+            totals.loadAdded((BookAdapter) list.getAdapter(), snapshot.length()>0);
         }
     }
 
@@ -3294,6 +3520,9 @@ public final class MainActivity extends Activity {
         }
 
         void loadAdded(BookAdapter adapter, boolean complete) {
+            facts.clear();
+            millis=bytes=0;
+            timed=estimates=0;
             for (int i = 0; i < adapter.getCount(); i++) {
                 BookEntry book = adapter.getItem(i);
                 put(book.id, book.facts.withFallback(cachedFacts(book.id)));
@@ -3310,17 +3539,16 @@ public final class MainActivity extends Activity {
 
         private void include(BookFacts value, int sign) {
             long duration = value.duration;
-            if (duration == 0 && !downloaded) {
+            if (duration <= 0) {
                 duration = estimatedDuration(value.bytes);
                 if (duration > 0) estimates += sign;
             }
             if (duration > 0) timed += sign;
-            millis += duration * sign;
-            if (downloaded) bytes += value.bytes * sign;
+            millis += Math.max(0,duration) * sign;
+            if (downloaded) bytes += Math.max(0,value.bytes) * sign;
         }
 
         void update(String id, BookFacts available) {
-            if (downloaded) return;
             BookFacts previous = facts.get(id);
             if (previous == null) return;
             put(id, previous.withFallback(available));
@@ -3333,10 +3561,12 @@ public final class MainActivity extends Activity {
                     : tr(addedLoaded ? R.string.shelf_total_books : R.string.shelf_total_local_books, count);
             String duration = timed == 0 && count > 0 ? "—" : (estimates > 0 ? "≈ " : "") + time(millis);
             String coverage = timed > 0 && timed < count ? tr(R.string.shelf_total_coverage, timed, count) : "";
+            if(downloaded)first=tr(R.string.shelf_total_books,count)+" · "+first;
             String summary = tr(R.string.shelf_total_line, first, duration, coverage);
             if (!summary.contentEquals(label.getText())) label.setText(summary);
             String spokenFirst = downloaded ? (pendingSizes > 0 ? tr(R.string.ui_calculating_total_size) : tr(R.string.ui_total_size) + storageSize(bytes))
                     : addedLoaded ? first : tr(R.string.ui_books_added_on_this_device) + count;
+            if(downloaded)spokenFirst=tr(R.string.shelf_total_books,count)+". "+spokenFirst;
             String spokenDuration = timed == 0 && count > 0 ? tr(R.string.ui_duration_unknown)
                     : tr(R.string.ui_duration) + (estimates > 0 ? tr(R.string.ui_approximately) : "") + spokenTime(millis);
             String spoken = spokenFirst + ". " + spokenDuration + (coverage.isEmpty() ? "" : ". " + coverage.trim());
@@ -3390,6 +3620,7 @@ public final class MainActivity extends Activity {
                     boolean leavePlayer = activeDownload && showingPlayer;
                     if (activeDownload) closePlayer();
                     DownloadQueue.purge(new File(getFilesDir(), "audio-" + download.optString("directory")));
+                    DownloadQueue.forgetMeasurements(preferences,download.optString("directory"));
                     updateRecord("downloads", id, null);
                     if (leavePlayer) shelf(1);
                     else completed.run();
@@ -3439,12 +3670,10 @@ public final class MainActivity extends Activity {
         }
         updateRecord("recent", id, bookRecord());
         playback.notifications.select(bookRecord());
-        String server = preferences.getString("address", "");
-        boolean legacyPosition = preferences.getBoolean("legacy_position", !preferences.contains("accounts"));
         playback.listeningAccount = recordKey("playback");
-        playback.bookKey = legacyPosition ? "position/" + server + "/" + id : playback.listeningAccount + "/" + id;
+        playback.bookKey = positionKey(id);
         BookFacts cached = cachedFacts(id);
-        long size = audio.get(0).file == null ? totalBytes(audio) : 0;
+        long size = cached.bytes>0?cached.bytes:totalBytes(audio);
         rememberFacts(catalogKey(id), new BookFacts(cached.duration > 0 ? cached.duration : playback.trackDuration(), size));
         playback.track = Math.min(audio.size() - 1, Math.max(0, playback.savedTrack()));
         int position = Math.max(0, playback.savedPosition());
@@ -3535,7 +3764,7 @@ public final class MainActivity extends Activity {
             int position = ((ScrollView) root.getChildAt(0)).getScrollY();
             shelf(1);
             if (currentShelf) {
-                android.widget.Toast.makeText(this, result, android.widget.Toast.LENGTH_SHORT).show();
+                ReaderDesign.notice(this,palette,result);
             }
             restoreCatalogScroll(position);
         }
@@ -3578,7 +3807,10 @@ public final class MainActivity extends Activity {
         return total;
     }
 
-    private static long downloadedDuration(JSONObject book) {
+    private long downloadedDuration(JSONObject book) {
+        String key="downloadFacts/"+book.optString("directory")+"/duration";
+        long cached=preferences.getLong(key,0);
+        if(cached>0)return cached;
         long knownDuration = book.optLong("durationMillis");
         JSONArray lengths = book.optJSONArray("durations");
         if (lengths == null || lengths.length() == 0 || lengths.length() != book.optInt("tracks")) return knownDuration;
@@ -3588,6 +3820,7 @@ public final class MainActivity extends Activity {
             if (millis <= 0) return knownDuration;
             total += millis;
         }
+        if(total>0)preferences.edit().putLong(key,total).apply();
         return total;
     }
 
@@ -3652,7 +3885,7 @@ public final class MainActivity extends Activity {
         int bracket = title.lastIndexOf(" (");
         if (bracket > 0 && title.endsWith(")")) details[1] = title.substring(bracket + 2, title.length() - 1);
         request(tr(R.string.ui_loading_audio_tracks), () -> {
-            ArrayList<Track> audio = loadTracks(client, id, borrow);
+            ArrayList<Track> audio = loadTracks(client, id, borrow,preferences);
             if (details[0].isEmpty() || details[1].isEmpty()) try {
                 Document metadata = client.metadata(id);
                 if (details[0].isEmpty()) details[0] = Daisy.value(Daisy.first(metadata, "creator"));
@@ -3675,10 +3908,10 @@ public final class MainActivity extends Activity {
         openBook(book.title, book.id, borrow);
     }
 
-    static ArrayList<Track> loadTracks(Daisy client, String id, boolean borrow) throws Exception {
+    static ArrayList<Track> loadTracks(Daisy client, String id, boolean borrow,SharedPreferences prefs) throws Exception {
         ArrayList<Track> audio = new ArrayList<>();
         Document resources = client.resources(id, borrow);
-        PlaylistDurations playlist = resourceDuration(resources, null) == 0 ? client.playlist(resources) : null;
+        int[] timings=trackTimings(client,id,resources,prefs);
         for (Element resource : Daisy.elements(resources, "resource")) {
             String uri = resource.getAttribute("uri");
             String mime = resourceMime(resource);
@@ -3686,7 +3919,7 @@ public final class MainActivity extends Activity {
             boolean lkf = mime.toLowerCase(Locale.ROOT).contains("lkf") || isLkfPath(localName) || isLkfPath(uri);
             if (isAudioResource(resource)) {
                 Track item = new Track(client.resource(uri), lkf);
-                item.duration = resourceTrackDuration(resource, playlist);
+                item.duration = timings[audio.size()];
                 try { item.bytes = Long.parseLong(resource.getAttribute("size")); }
                 catch (NumberFormatException ignored) { }
                 item.name = android.net.Uri.decode(localName.substring(localName.lastIndexOf('/') + 1))
@@ -3711,15 +3944,54 @@ public final class MainActivity extends Activity {
                 || isAudioPath(local) || isAudioPath(uri) || isLkfPath(local) || isLkfPath(uri));
     }
 
-    private static long resourceDuration(Document resources, PlaylistDurations playlist) {
-        long total = 0;
-        for (Element resource : Daisy.elements(resources, "resource")) {
-            if (!isAudioResource(resource)) continue;
-            int duration = resourceTrackDuration(resource, playlist);
-            if (duration <= 0) return 0;
-            total += duration;
+    // Cache timings, never signed URLs. Validate the sequence against each new resource list.
+    private static int[] trackTimings(Daisy client,String id,Document resources,SharedPreferences prefs) {
+        List<Element> items=new ArrayList<>();
+        long signature=17;
+        for(Element item:Daisy.elements(resources,"resource")) {
+            if(!isAudioResource(item))continue;
+            items.add(item);
+            String path=item.getAttribute("localURI");
+            if(path.isEmpty())path=item.getAttribute("uri").split("[?#]",2)[0];
+            signature=31*signature+path.hashCode();
+            signature=31*signature+item.getAttribute("size").hashCode();
+            signature=31*signature+item.getAttribute("duration").hashCode();
         }
-        return total;
+        int[] lengths=new int[items.size()];
+        if(lengths.length==0)return lengths;
+        String key=client.positionKey(id)+"/timings";
+        String cached=prefs.getString(key,"");
+        String prefix=signature+":";
+        if(cached.startsWith(prefix)) {
+            String[] parts=cached.substring(prefix.length()).split(",");
+            if(parts.length==lengths.length) {
+                boolean valid=true;
+                for(int i=0;i<parts.length;i++) {
+                    lengths[i]=parseInt(parts[i],0);
+                    if(lengths[i]<=0)valid=false;
+                }
+                if(valid)return lengths;
+            }
+        }
+        PlaylistDurations playlist=null;
+        boolean tried=false, complete=true;
+        StringBuilder data=new StringBuilder(prefix);
+        for(int i=0;i<items.size();i++) {
+            Element item=items.get(i);
+            int duration=resourceTrackDuration(item,playlist);
+            if(duration<=0 && !tried) {
+                tried=true;
+                playlist=client.playlist(resources);
+                duration=resourceTrackDuration(item,playlist);
+            }
+            lengths[i]=duration;
+            if(duration<=0)complete=false;
+            if(i>0)data.append(',');
+            data.append(duration);
+        }
+        if(complete)prefs.edit().putString(key,data.toString()).apply();
+        else if(!cached.isEmpty())prefs.edit().remove(key).apply();
+        return lengths;
     }
 
     private static int resourceTrackDuration(Element resource, PlaylistDurations playlist) {
@@ -3888,7 +4160,7 @@ public final class MainActivity extends Activity {
             heading.setPadding(0,0,0,dp(4));
             heading.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             panel.addView(heading);
-            progressLine=statsBar(panel);
+            progressLine=showTotal ? statsBar(panel) : null;
             // Compare measured localized labels and a long duration with the actual window.
             TextView probe=styledText("",16,false);
             probe.setTypeface(Typeface.DEFAULT_BOLD);
@@ -4108,8 +4380,11 @@ public final class MainActivity extends Activity {
             if (known.duration == 0 && resolved.duration == 0) {
                 try {
                     Document resources = daisy.resources(id, false);
-                    long duration = resourceDuration(resources, null);
-                    if (duration == 0) duration = resourceDuration(resources, daisy.playlist(resources));
+                    long duration=0;
+                    for(int length:trackTimings(daisy,id,resources,preferences)) {
+                        if(length<=0){duration=0;break;}
+                        duration+=length;
+                    }
                     resolved = resolved.withFallback(new BookFacts(duration, 0));
                 } catch (Exception ignored) { }
             }
@@ -4382,7 +4657,11 @@ public final class MainActivity extends Activity {
         }
         boolean playing = playback.prepared && playback.player.isPlaying();
         updateMiniPlayer(playing);
-        if (!showingPlayer) return;
+        if (!showingPlayer) {
+            for(BookRow row:bookRows) if(row.meterKey.equals(playback.bookKey))
+                row.updateMeter(row.facts().duration);
+            return;
+        }
         int position = playback.prepared ? playback.player.getCurrentPosition()
                 : playback.savedPosition();
         String fragment = tr(R.string.ui_track_2) + (playback.track + 1) + tr(R.string.ui_of) + playback.tracks.size() + tr(R.string.ui_select);
@@ -4390,7 +4669,7 @@ public final class MainActivity extends Activity {
         int duration = playback.prepared ? Math.max(0, playback.player.getDuration()) : 0;
         int fragmentDuration = duration > 0 ? duration : playback.tracks.get(playback.track).duration;
         BookFacts facts = playerFacts();
-        PlaybackProgress progress = PlaybackProgress.calculate(
+        PlaybackProgress progress = playback.timeline.read(
                 playback.tracks, playback.track, position, fragmentDuration, facts.duration);
         long total = progress.duration;
         long approximate = total == 0 ? estimatedDuration(facts.bytes) : 0;
@@ -4400,7 +4679,6 @@ public final class MainActivity extends Activity {
                 && progress.elapsed >= 0 && progress.elapsed <= approximate;
         if (approximateRemaining) remaining = approximate - progress.elapsed;
         bookTiming.progress(progress.elapsed,displayedTotal);
-        trackTiming.progress(progress.fragmentElapsed,fragmentDuration);
         boolean sleeping=playback.sleepDeadline>android.os.SystemClock.elapsedRealtime();
         if (timerButton.getTag()==null || timerButton.isSelected()!=sleeping) {
             timerButton.setSelected(sleeping);
@@ -4450,8 +4728,7 @@ public final class MainActivity extends Activity {
 
     private BookFacts playerFacts() {
         BookFacts cached = cachedFacts(playback.activeId);
-        long bytes = totalBytes(playback.tracks);
-        return new BookFacts(cached.duration > 0 ? cached.duration : playback.trackDuration(), bytes > 0 ? bytes : cached.bytes);
+        return cached;
     }
 
     private static String time(long millis) {

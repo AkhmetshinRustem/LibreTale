@@ -18,7 +18,7 @@
     <string name="ui_saved_sign_in_details_are_unavailable_enter_your">Saved sign-in details are unavailable. Enter your password again.</string>
     <string name="ui_book_actions">Book actions</string>
     <string name="ui_duration">Duration\u0020</string>
-    <string name="ui_size">\u0020· Size\u0020</string>
+    <string name="less_than_one">less than one</string>
     <string name="ui_book_duration">Book duration\u0020</string>
     <string name="ui_approximate_book_duration">Approximate book duration\u0020</string>
     <string name="ui_duration_unknown">Duration unknown</string>
@@ -702,4 +702,11 @@
     <string name="near_forget">Stop sharing with this device? Previously transferred data will be kept.</string>
     <string name="near_hint">Tap a device to unpair it.</string>
     <string name="library_not_connected">Library disconnected. Radio and downloaded books remain available.</string>
+    <string name="meter_exact">Listened to %1$s%%</string>
+    <string name="meter_approx">Listened to about %1$s%%</string>
+    <string name="soft_motion">Smooth screen transitions</string>
+    <string name="project_source">LibreTale source code</string>
+    <string name="radio_credit">Internet radio directory</string>
+    <string name="download_count">Tracks · %1$d of %2$d</string>
+    <string name="about_build" translatable="false">%1$s · %2$s</string>
 </resources>

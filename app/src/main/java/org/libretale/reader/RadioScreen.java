@@ -237,6 +237,7 @@ final class RadioScreen extends ContextWrapper {
         String title = tr(dashboard ? R.string.scan_title : settingsOnly ? R.string.radio_settings
                 : manage ? R.string.radio_manage : R.string.radio);
         page.setAccessibilityPaneTitle(title);
+        ReaderDesign.enter(page,theme,dp(7));
         LinearLayout top = row();
         TextView heading = label(title,23);
         ReaderDesign.heading(heading,theme,dp(1));
@@ -1669,7 +1670,7 @@ final class RadioScreen extends ContextWrapper {
         }
     }
 
-    private void toast(int id) { Toast.makeText(this,tr(id),Toast.LENGTH_LONG).show(); }
+    private void toast(int id) { ReaderDesign.notice(host,theme,tr(id)); }
 
     private void showUpdate(int[] stats) {
         Dialog dialog = new Dialog(this);
@@ -1737,7 +1738,7 @@ final class RadioScreen extends ContextWrapper {
                         long seconds = ((WaitForRefresh)error).seconds;
                         String message = tr(R.string.rb_wait,seconds / 60,seconds % 60);
                         count.setText(message);
-                        Toast.makeText(this,message,Toast.LENGTH_LONG).show();
+                        ReaderDesign.notice(host,theme,message);
                         return;
                     }
                     int message = clearing ? R.string.radio_clear_failed :

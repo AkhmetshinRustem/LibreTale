@@ -23,6 +23,28 @@ final class PlaybackProgress {
     static PlaybackProgress calculate(List<Track> tracks, int current, long position, long fragmentDuration, long catalogDuration) {
         long before = total(tracks, 0, current);
         long after = total(tracks, current + 1, tracks.size());
+        return at(before,after,position,fragmentDuration,catalogDuration);
+    }
+
+    // Only the current track's position changes on each playback tick.
+    static final class Window {
+        private Track current;
+        private int index=-1, count;
+        private long before, after;
+
+        PlaybackProgress read(List<Track> tracks,int i,long position,long length,long catalogDuration) {
+            if(current!=tracks.get(i) || index!=i || count!=tracks.size()) {
+                current=tracks.get(i);
+                index=i;
+                count=tracks.size();
+                before=total(tracks,0,i);
+                after=total(tracks,i+1,count);
+            }
+            return at(before,after,position,length,catalogDuration);
+        }
+    }
+
+    private static PlaybackProgress at(long before,long after,long position,long fragmentDuration,long catalogDuration) {
         long fragmentElapsed = Math.max(0, position);
         if (fragmentDuration > 0) fragmentElapsed = Math.min(fragmentElapsed, fragmentDuration);
         long fragmentRemaining = fragmentDuration > 0 ? fragmentDuration - fragmentElapsed : UNKNOWN;
