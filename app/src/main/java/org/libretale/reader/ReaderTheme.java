@@ -109,7 +109,14 @@ final class ReaderTheme {
         return themes;
     }
 
-    private static int mix(int base, int tint, int percent) {
+    // All foreground colours are tested against both ends of each gradient.
+    int raised() { return contrast ? paper : mix(surface,accent,light?4:6); }
+    int highlight() { return contrast ? paper : mix(surface,accent,light?9:12); }
+    int glow() { return contrast ? paper : mix(paperStart,accent,light?7:9); }
+    int shine() { return contrast ? accent : mix(accent,light?0xFF000000:0xFFFFFFFF,14); }
+    int edge() { return contrast ? ink : mix(surface,accent,light?23:19); }
+
+    static int mix(int base, int tint, int percent) {
         int result = 0xFF000000;
         for (int shift = 0; shift <= 16; shift += 8) {
             int from = (base >> shift) & 255;

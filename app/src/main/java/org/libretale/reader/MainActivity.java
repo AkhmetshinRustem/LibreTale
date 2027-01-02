@@ -130,7 +130,7 @@ public final class MainActivity extends Activity {
     private SeekBar scrubber;
     private TimingCard trackTiming;
     private TimingCard bookTiming;
-    private Button playButton;
+    private Button playButton, timerButton;
     private boolean busy;
     private boolean seeking;
     private boolean showingPlayer;
@@ -281,8 +281,7 @@ public final class MainActivity extends Activity {
 
     private void screenHeading(String title) {
         TextView heading = styledText(title, 23, true);
-        heading.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
-        heading.setTextColor(TEAL);
+        ReaderDesign.heading(heading,palette,dp(1));
         heading.setPadding(0, dp(4), 0, 0);
         append(heading, 10);
     }
@@ -341,8 +340,7 @@ public final class MainActivity extends Activity {
         view.setIncludeFontPadding(false);
         view.setLineSpacing(0, 1);
         if (heading) {
-            view.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-            view.setAccessibilityHeading(true);
+            ReaderDesign.heading(view,palette,dp(1));
         }
         if (preferences.getBoolean("bold_text", false)) view.setTypeface(view.getTypeface(), Typeface.BOLD);
         if (heading) view.setPadding(0, dp(8), 0, 0);
@@ -372,6 +370,12 @@ public final class MainActivity extends Activity {
         Button button = new Button(this);
         button.setText(label);
         button.setAllCaps(false);
+        button.setSingleLine(false);
+        button.setMinimumWidth(touchSize(48));
+        button.setMinWidth(touchSize(48));
+        button.setBackgroundTintList(null);
+        button.setLetterSpacing(0);
+        button.setHyphenationFrequency(android.text.Layout.HYPHENATION_FREQUENCY_NONE);
         button.setTextSize(fontSize(15));
         button.setIncludeFontPadding(false);
         if (preferences.getBoolean("bold_text", false)) button.setTypeface(button.getTypeface(), Typeface.BOLD);
@@ -381,10 +385,10 @@ public final class MainActivity extends Activity {
         button.setTextColor(new ColorStateList(
                 new int[][] {new int[] {-android.R.attr.state_enabled}, new int[0]},
                 new int[] {MUTED, primary ? palette.onAccent : INK}));
-        button.setBackground(buttonSurface(primary, 5, !primary && palette.contrast ? palette.border : 0));
+        button.setBackground(buttonSurface(primary, 14, 0));
         button.setOnClickListener(view -> callback.run());
         button.setStateListAnimator(null);
-        button.setElevation(palette.contrast || !primary ? 0 : dp(2));
+        ReaderDesign.lift(button,palette,primary?dp(3):0,primary);
         return button;
     }
 
@@ -406,22 +410,27 @@ public final class MainActivity extends Activity {
     }
 
     private android.graphics.drawable.Drawable buttonSurface(boolean primary, int radius, int stroke) {
-        GradientDrawable enabled = panel(primary ? TEAL : CARD, radius);
-        GradientDrawable disabled = panel(CARD, radius);
-        if (stroke != 0) {
-            enabled.setStroke(Math.max(1, dp(1)), stroke);
-            disabled.setStroke(Math.max(1, dp(1)), palette.border);
-        }
+        int corner=dp(Math.max(radius,13));
+        GradientDrawable enabled=primary?ReaderDesign.primary(palette,corner)
+                :ReaderDesign.panel(palette,corner,dp(1),false);
+        GradientDrawable disabled=panel(CARD,Math.max(radius,13));
+        if (stroke!=0) enabled.setStroke(dp(palette.contrast?2:1),stroke);
+        if (palette.contrast) disabled.setStroke(dp(1),palette.border);
         android.graphics.drawable.StateListDrawable states = new android.graphics.drawable.StateListDrawable();
         states.addState(new int[] {-android.R.attr.state_enabled}, disabled);
         states.addState(new int[0], enabled);
-        return new android.graphics.drawable.RippleDrawable(
-                ColorStateList.valueOf(primary || palette.light ? 0x33000000 : 0x33FFFFFF), states, null);
+        return ReaderDesign.interactive(palette,states,corner,dp(1));
     }
 
     private android.graphics.drawable.Drawable surface(int color) {
-        return new android.graphics.drawable.RippleDrawable(
-                ColorStateList.valueOf(palette.light ? 0x24000000 : 0x26FFFFFF), panel(color, 7), null);
+        int radius=dp(14);
+        GradientDrawable fill=color==TEAL?ReaderDesign.primary(palette,radius)
+                :color==CARD?ReaderDesign.panel(palette,radius,dp(1),false):panel(color,14);
+        return ReaderDesign.interactive(palette,fill,radius,dp(1));
+    }
+
+    private android.graphics.drawable.Drawable quietSurface() {
+        return ReaderDesign.interactive(palette,panel(0x00000000,12),dp(12),dp(1));
     }
 
     private android.graphics.drawable.Drawable tintedIcon(int resource, int tint, int size) {
@@ -457,34 +466,32 @@ public final class MainActivity extends Activity {
         BookRow(Runnable open) {
             super(MainActivity.this);
             setGravity(Gravity.CENTER_VERTICAL);
-            setPaddingRelative(dp(8), dp(9), dp(8), dp(9));
+            setPaddingRelative(dp(14),dp(11),dp(14),dp(11));
             setMinimumHeight(touchSize(52));
             setBackground(surface(CARD));
             if (open != null) {
                 setFocusable(true);
                 setOnClickListener(view -> open.run());
             }
-            ImageView marker = new ImageView(MainActivity.this);
-            marker.setImageDrawable(tintedIcon(R.drawable.ic_shelf_book, TEAL, 19));
-            marker.setBackground(panel(CARD, 6));
-            marker.setScaleType(ImageView.ScaleType.CENTER);
-            marker.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            addView(marker, new LinearLayout.LayoutParams(dp(36), dp(36)));
             LinearLayout labels = new LinearLayout(MainActivity.this);
             labels.setOrientation(VERTICAL);
-            labels.setPaddingRelative(dp(10), 0, 0, 0);
+            labels.setPaddingRelative(0,0,0,0);
             labels.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
             headline = caption("", 16, INK);
-            headline.setTypeface(null, Typeface.BOLD);
-            labels.addView(headline);
-            details = caption("", 12, MUTED);
+            headline.setTypeface(Typeface.DEFAULT_BOLD);
+            headline.setCompoundDrawablesRelative(null,null,tintedIcon(R.drawable.ic_catalog_next,TEAL,16),null);
+            headline.setCompoundDrawablePadding(dp(8));
+            headline.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);
+            labels.addView(headline,-1,-2);
+            details = caption("", 14, MUTED);
             details.setPadding(0, dp(4), 0, 0);
             details.setLineSpacing(dp(2), 1f);
             labels.addView(details);
-            fixedMetadata = caption("", 12, MUTED);
+            fixedMetadata = caption("", 13, TEAL);
+            fixedMetadata.setFontFeatureSettings("'tnum'");
             fixedMetadata.setPadding(0, dp(4), 0, 0);
-            fixedMetadata.setLines(2);
-            fixedMetadata.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            // Reserve room before asynchronously loaded metadata arrives, without clipping large fonts.
+            fixedMetadata.setMinLines(2);
             labels.addView(fixedMetadata);
             addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
         }
@@ -570,7 +577,10 @@ public final class MainActivity extends Activity {
         field.setText(initial);
         field.setTextSize(fontSize(17));
         field.setTextColor(INK);
-        field.setMinHeight(touchSize(52));
+        field.setBackgroundTintList(null);
+        field.setBackground(ReaderDesign.field(palette,dp(14),dp(1)));
+        field.setPaddingRelative(dp(13),dp(9),dp(13),dp(9));
+        field.setMinHeight(touchSize(50));
         append(field, 14);
         return field;
     }
@@ -820,9 +830,23 @@ public final class MainActivity extends Activity {
         mountConnectionNotice();
         if (library.canSearch() || library.canBrowse() || library.isLogos()) searchBar();
         if (library.canBrowse() || library.isLogos()) {
-            homeLink(R.string.ui_catalog, R.drawable.ic_shelf_library, this::openCatalog);
-        }
-        radioLink();
+            Button catalogue=homeTile(R.string.ui_catalog,R.drawable.ic_shelf_library,this::openCatalog);
+            Button radio=homeTile(R.string.radio,R.drawable.ic_radio,()->openRadio(false));
+            int half=(getWindowManager().getCurrentWindowMetrics().getBounds().width()-dp(38))/2;
+            float required=Math.max(catalogue.getPaint().measureText(catalogue.getText().toString()),
+                    radio.getPaint().measureText(radio.getText().toString()))+dp(27);
+            if (half>=Math.max(dp(124),required)) {
+                LinearLayout links=row();
+                LinearLayout.LayoutParams left=new LinearLayout.LayoutParams(0,-1,1);
+                left.setMarginEnd(dp(8));
+                links.addView(catalogue,left);
+                links.addView(radio,new LinearLayout.LayoutParams(0,-1,1));
+                append(links,8);
+            } else {
+                homeLink(R.string.ui_catalog,R.drawable.ic_shelf_library,this::openCatalog);
+                radioLink();
+            }
+        } else radioLink();
         text(tr(R.string.ui_recently_opened), 19, true);
         JSONArray recent = records("recent");
         if (recent.length() == 0) text(tr(R.string.ui_recently_opened_books_appear_here), 14, false);
@@ -862,19 +886,42 @@ public final class MainActivity extends Activity {
         homeLink(R.string.radio, R.drawable.ic_radio, () -> openRadio(false));
     }
 
+    private Button homeTile(int title,int icon,Runnable open) {
+        Button tile=button(tr(title),false,open);
+        tile.setGravity(Gravity.START|Gravity.BOTTOM);
+        tile.setTypeface(Typeface.DEFAULT_BOLD);
+        tile.setPaddingRelative(dp(12),dp(44),dp(12),dp(12));
+        tile.setTextSize(fontSize(15));
+        tile.setMinHeight(touchSize(80));
+        GradientDrawable fill=ReaderDesign.panel(palette,dp(18),dp(1),false);
+        fill.setColors(new int[]{palette.highlight(),CARD});
+        tile.setBackground(ReaderDesign.interactive(palette,fill,dp(18),dp(1)));
+        android.graphics.drawable.Drawable art=tintedIcon(icon,TEAL,25);
+        android.graphics.drawable.LayerDrawable foreground=new android.graphics.drawable.LayerDrawable(
+                new android.graphics.drawable.Drawable[]{art,new ReaderDesign.Wave(palette,
+                        getResources().getDisplayMetrics().density*interfaceScale,title==R.string.radio)});
+        foreground.setLayerSize(0,dp(25),dp(25));
+        foreground.setLayerInset(0,dp(12),dp(11),0,0);
+        foreground.setLayerGravity(0,Gravity.START|Gravity.TOP);
+        if (palette.contrast) foreground.getDrawable(1).setAlpha(0);
+        tile.setForeground(foreground);
+        ReaderDesign.lift(tile,palette,dp(3),false);
+        return tile;
+    }
+
     private void homeLink(int title, int icon, Runnable open) {
         Button link = catalogLink(tr(title), open);
         link.setBackground(surface(CARD));
-        link.setPaddingRelative(dp(24), dp(6), dp(12), dp(6));
+        link.setPaddingRelative(dp(14), dp(10), dp(12), dp(10));
+        link.setTypeface(Typeface.DEFAULT_BOLD);
         link.setCompoundDrawablesRelative(tintedIcon(icon, TEAL, 20),
                 null, link.getCompoundDrawablesRelative()[2], null);
-        append(link, 12);
+        append(link, 6);
     }
 
     private Button catalogLink(String title, Runnable open) {
         Button link = button(title, false, open);
-        link.setBackground(new android.graphics.drawable.RippleDrawable(
-                ColorStateList.valueOf(palette.light ? 0x22000000 : 0x22FFFFFF), null, panel(0xFFFFFFFF, 4)));
+        link.setBackground(quietSurface());
         link.setElevation(0);
         android.graphics.drawable.Drawable chevron = getDrawable(R.drawable.ic_catalog_next).mutate();
         chevron.setTint(TEAL);
@@ -895,7 +942,7 @@ public final class MainActivity extends Activity {
         connectionNotice=new LinearLayout(this);
         connectionNotice.setOrientation(LinearLayout.VERTICAL);
         connectionNotice.setPadding(dp(12),dp(8),dp(12),dp(10));
-        GradientDrawable card=panel(CARD,12);
+        GradientDrawable card=ReaderDesign.panel(palette,dp(17),dp(1),false);
         card.setStroke(dp(palette.contrast?2:1),palette.contrast?palette.border:TEAL);
         connectionNotice.setBackground(card);
         connectionText=statsText(connectionNotice,"",15,INK);
@@ -946,9 +993,8 @@ public final class MainActivity extends Activity {
     private LinearLayout miniPlayerFrame() {
         LinearLayout frame = row();
         frame.setPadding(dp(6), dp(4), dp(6), dp(4));
-        GradientDrawable background = panel(CARD, 10);
-        background.setStroke(dp(2), TEAL);
-        frame.setBackground(background);
+        frame.setBackground(ReaderDesign.panel(palette,dp(18),dp(1),true));
+        ReaderDesign.lift(frame,palette,dp(4),true);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.setMargins(dp(10), dp(3), dp(10), dp(3));
         frame.setLayoutParams(params);
@@ -962,13 +1008,15 @@ public final class MainActivity extends Activity {
         miniTitle.setMaxLines(2);
         miniTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
         miniTitle.setTextSize(fontSize(13));
-        miniTitle.setBackground(surface(CARD));
+        miniTitle.setBackground(quietSurface());
+        miniTitle.setCompoundDrawablePadding(dp(9));
+        miniTitle.setCompoundDrawablesRelative(tintedIcon(R.drawable.ic_shelf_book,TEAL,21),null,null,null);
         miniPlayer.addView(miniTitle, new LinearLayout.LayoutParams(0, -2, 1));
         miniToggle = icon("▶", tr(R.string.ui_play), true, playback::togglePlayback);
         miniToggle.setBackground(surface(TEAL));
         miniPlayer.addView(miniToggle);
         Button close = icon("✕", tr(R.string.ui_close_player), false, this::closePlayer);
-        close.setBackground(surface(CARD));
+        close.setBackground(quietSurface());
         miniPlayer.addView(close);
         root.addView(miniPlayer);
         miniControlsMounted = true;
@@ -999,11 +1047,11 @@ public final class MainActivity extends Activity {
                 +":"+preferences.getBoolean("bold_text",false)+":"+AppLanguage.locale();
         if (!style.equals(footerStyle)) {
             footerStyle=style;
-            shell.setBackground(pageBackground(palette,0));
+            shell.setBackground(new ReaderDesign.Backdrop(palette));
             if (radioBar!=null) shell.removeView(radioBar);
             radioBar=miniPlayerFrame();
             radioTitle=button("",false,() -> openRadio(false));
-            radioTitle.setBackground(surface(CARD));
+            radioTitle.setBackground(quietSurface());
             radioTitle.setCompoundDrawablesRelative(tintedIcon(R.drawable.ic_radio,TEAL,22),null,null,null);
             radioTitle.setCompoundDrawablePadding(dp(10));
             radioTitle.setSingleLine(false);
@@ -1031,7 +1079,13 @@ public final class MainActivity extends Activity {
         radioBar.setVisibility(live?View.VISIBLE:View.GONE);
         if (live) {
             String label=RadioService.name+"\n"+RadioService.status;
-            if (!label.contentEquals(radioTitle.getText()))radioTitle.setText(label);
+            if (!label.contentEquals(radioTitle.getText())) {
+                android.text.SpannableString info=new android.text.SpannableString(label);
+                int split=label.indexOf('\n');
+                info.setSpan(new android.text.style.StyleSpan(Typeface.BOLD),0,split,33);
+                info.setSpan(new android.text.style.ForegroundColorSpan(MUTED),split+1,label.length(),33);
+                radioTitle.setText(info);
+            }
         }
         if (miniControlsMounted) updateMiniPlayer(playback.prepared && playback.player.isPlaying());
     }
@@ -1041,7 +1095,9 @@ public final class MainActivity extends Activity {
         bar.setBaselineAligned(false);
         int x = dp.applyAsInt(6), y = dp.applyAsInt(3), gap = dp.applyAsInt(2);
         bar.setPadding(x,y,x,y);
-        bar.setBackgroundColor(theme.paper);
+        bar.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{theme.surface,theme.paper}));
+        ReaderDesign.lift(bar,theme,dp.applyAsInt(4),false);
         int[] names = {R.string.ui_library,R.string.ui_my_books,R.string.ui_settings};
         int[] icons = {R.drawable.ic_shelf_library,R.drawable.ic_shelf_book,R.drawable.ic_shelf_settings};
         for (int i=0;i<names.length;i++) {
@@ -1060,6 +1116,7 @@ public final class MainActivity extends Activity {
             tab.setMinHeight(Math.max(dp.applyAsInt(48),Math.round(48*host.getResources().getDisplayMetrics().density)));
             tab.setPadding(gap,dp.applyAsInt(4),gap,dp.applyAsInt(4));
             tab.setTextSize(12*font);
+            tab.setLetterSpacing(0);
             tab.setTextColor(colors);
             tab.setCompoundDrawablePadding(y);
             android.graphics.drawable.Drawable icon = host.getDrawable(icons[i]).mutate();
@@ -1067,12 +1124,11 @@ public final class MainActivity extends Activity {
             icon.setBounds(0,0,dp.applyAsInt(20),dp.applyAsInt(20));
             tab.setCompoundDrawables(null,icon,null,null);
             GradientDrawable bg = new GradientDrawable();
-            bg.setColor(new ColorStateList(states,new int[]{theme.surface,theme.paper}));
+            bg.setColor(new ColorStateList(states,new int[]{theme.highlight(),0}));
             if (theme.contrast) bg.setStroke(dp.applyAsInt(2),new ColorStateList(states,new int[]{theme.accent,0}));
-            bg.setCornerRadius(dp.applyAsInt(7));
+            bg.setCornerRadius(dp.applyAsInt(16));
             tab.setBackgroundTintList(null);
-            tab.setBackground(new android.graphics.drawable.RippleDrawable(
-                    ColorStateList.valueOf(theme.light ? 0x24000000 : 0x26FFFFFF),bg,null));
+            tab.setBackground(ReaderDesign.interactive(theme,bg,dp.applyAsInt(16),dp.applyAsInt(1)));
             tab.setStateListAnimator(null);
             tab.setElevation(0);
             tab.setOnClickListener(v -> select.accept(index));
@@ -1156,6 +1212,7 @@ public final class MainActivity extends Activity {
             case "▶": resource = R.drawable.ic_play; break;
             case "Ⅱ": resource = R.drawable.ic_pause; break;
             case "■": resource = R.drawable.ic_stop; break;
+            case "☾": resource = R.drawable.ic_sleep; break;
             case "│◀": resource = R.drawable.ic_previous; break;
             case "▶│": resource = R.drawable.ic_next; break;
             case "↶": resource = R.drawable.ic_rewind; break;
@@ -1191,14 +1248,8 @@ public final class MainActivity extends Activity {
         query.setHint(tr(R.string.ui_book_or_author));
         libraryQuery = query;
         query.setText(libraryQueryText);
-        GradientDrawable outline = panel(CARD, 6);
-        outline.setStroke(Math.max(2, dp(2)), MUTED);
-        GradientDrawable focusedOutline = panel(CARD, 6);
-        focusedOutline.setStroke(Math.max(2, dp(2)), TEAL);
-        android.graphics.drawable.StateListDrawable background = new android.graphics.drawable.StateListDrawable();
-        background.addState(new int[]{android.R.attr.state_focused}, focusedOutline);
-        background.addState(new int[0], outline);
-        query.setBackground(background);
+        query.setBackgroundTintList(null);
+        query.setBackground(ReaderDesign.field(palette,dp(15),dp(1)));
         query.setPadding(dp(12), 0, dp(8), 0);
         query.setMinHeight(touchSize(48));
         query.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
@@ -1458,9 +1509,7 @@ public final class MainActivity extends Activity {
             }
             LinearLayout group = new LinearLayout(this);
             group.setOrientation(LinearLayout.VERTICAL);
-            GradientDrawable background = panel(CARD, 10);
-            if (palette.contrast) background.setStroke(dp(1), palette.border);
-            group.setBackground(background);
+            group.setBackground(ReaderDesign.panel(palette,dp(17),dp(1),false));
             group.setClipToOutline(true);
             for (Element choice : entries) {
                 if (group.getChildCount() > 0) {
@@ -1699,11 +1748,14 @@ public final class MainActivity extends Activity {
     }
 
     private void settingsGroup(int title) {
-        text(tr(title),15,true).setTextColor(TEAL);
+        TextView group=text(tr(title),16,true);
+        ReaderDesign.heading(group,palette,dp(1));
+        group.setPaddingRelative(dp(4),dp(10),0,dp(2));
     }
 
     private void settingsEntry(int title,int icon,Runnable open) {
         Button link = action(tr(title),false,open);
+        link.setTextSize(fontSize(16));
         link.setCompoundDrawablesRelative(tintedIcon(icon,TEAL,20),null,
                 tintedIcon(R.drawable.ic_catalog_next,TEAL,18),null);
     }
@@ -1996,19 +2048,48 @@ public final class MainActivity extends Activity {
         navigation();
     }
 
+    // Move the existing controls as a group, preserving their listeners and reading order.
+    private void groupSettings(int first) {
+        LinearLayout group=new LinearLayout(this);
+        group.setOrientation(LinearLayout.VERTICAL);
+        group.setBackground(ReaderDesign.panel(palette,dp(18),dp(1),false));
+        group.setPadding(dp(3),dp(3),dp(3),dp(3));
+        ReaderDesign.lift(group,palette,dp(2),false);
+        while (page.getChildCount()>first) {
+            View item=page.getChildAt(first);
+            page.removeViewAt(first);
+            if (group.getChildCount()>0) {
+                View divider=catalogDivider();
+                LinearLayout.LayoutParams rule=new LinearLayout.LayoutParams(-1,Math.max(1,dp(1)));
+                rule.setMarginStart(dp(42));
+                rule.setMarginEnd(dp(12));
+                group.addView(divider,rule);
+            }
+            if (item instanceof Button && ((Button)item).getCompoundDrawablesRelative()[2]!=null)
+                item.setBackground(quietSurface());
+            group.addView(item,-1,-2);
+        }
+        append(group,5);
+    }
+
     private void settings() {
         selectedTab = 2;
         screen(tr(R.string.ui_settings), "");
         settingsGroup(R.string.settings_listening);
+        int first=page.getChildCount();
         settingsEntry(R.string.ui_accounts,R.drawable.ic_account,this::accountsScreen);
         settingsEntry(R.string.ui_playback,R.drawable.ic_play,this::playbackSettings);
         settingsEntry(R.string.radio,R.drawable.ic_radio,() -> openRadio(true));
+        groupSettings(first);
         settingsGroup(R.string.settings_app);
+        first=page.getChildCount();
         settingsEntry(R.string.ui_appearance,R.drawable.ic_appearance,this::appearanceSettings);
         languageAction(this::settings);
         settingsEntry(R.string.storage_manager,R.drawable.ic_download,this::storageSettings);
         settingsEntry(R.string.sync_devices,R.drawable.ic_radio_refresh,this::syncSettings);
+        groupSettings(first);
         settingsGroup(R.string.settings_info);
+        first=page.getChildCount();
         settingsEntry(R.string.check_update,R.drawable.ic_download,this::checkUpdates);
         if (preferences.getInt("update_from",-1)==BuildConfig.VERSION_CODE && preferences.contains("update_uri")) {
             Button install=action(tr(R.string.apk_install)+" LibreTale "+preferences.getString("update_version",""),true,
@@ -2019,6 +2100,7 @@ public final class MainActivity extends Activity {
         settingsEntry(R.string.ui_statistics,R.drawable.ic_statistics,this::statistics);
         settingsEntry(R.string.ui_license_and_book_rights,R.drawable.ic_shelf_book,this::licenses);
         settingsEntry(R.string.about_app,R.drawable.ic_info,this::about);
+        groupSettings(first);
         settingsFooter();
         navigation();
     }
@@ -2326,6 +2408,7 @@ public final class MainActivity extends Activity {
     private void settingSwitch(String title, String key, boolean fallback, Runnable changed) {
         Switch control = new Switch(this);
         control.setText(title);
+        control.setSingleLine(false);
         control.setTextColor(INK);
         control.setTextSize(fontSize(15));
         control.setBackground(buttonSurface(false,10,palette.contrast ? palette.border : 0));
@@ -2334,7 +2417,7 @@ public final class MainActivity extends Activity {
         if (preferences.getBoolean("bold_text",false)) control.setTypeface(Typeface.DEFAULT_BOLD);
         int[][] states = {{android.R.attr.state_checked},{}};
         control.setThumbTintList(new ColorStateList(states,new int[]{TEAL,MUTED}));
-        control.setTrackTintList(new ColorStateList(states,new int[]{(TEAL & 0xffffff) | 0x66000000,palette.border}));
+        control.setTrackTintList(new ColorStateList(states,new int[]{ReaderTheme.mix(palette.surface,TEAL,40),palette.border}));
         control.setMinHeight(touchSize(48));
         control.setChecked(preferences.getBoolean(key, fallback));
         control.setOnCheckedChangeListener((view, checked) -> {
@@ -2408,13 +2491,11 @@ public final class MainActivity extends Activity {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(14),dp(13),dp(14),dp(14));
-        GradientDrawable bg = panel(CARD,16);
-        if (palette.contrast) bg.setStroke(dp(2),palette.border);
-        card.setBackground(bg);
+        card.setBackground(ReaderDesign.panel(palette,dp(18),dp(1),false));
+        ReaderDesign.lift(card,palette,dp(2),false);
         TextView header = styledText(tr(title),17,true);
-        header.setTypeface(Typeface.DEFAULT_BOLD);
+        ReaderDesign.heading(header,palette,dp(1));
         header.setPadding(0,0,0,dp(7));
-        header.setIncludeFontPadding(false);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setCompoundDrawablePadding(dp(9));
         header.setCompoundDrawablesRelative(tintedIcon(art,TEAL,21),null,null,null);
@@ -2433,6 +2514,23 @@ public final class MainActivity extends Activity {
 
     private TextView statsLine(LinearLayout parent,String title,String value) {
         // Re-evaluate when the value arrives, or the window or font size changes.
+        LinearLayout line = metricRow();
+        line.setPadding(0,dp(6),0,dp(6));
+        TextView name = styledText(title,15,false);
+        name.setTextColor(MUTED);
+        name.setPaddingRelative(0,0,dp(8),0);
+        line.addView(name,new LinearLayout.LayoutParams(0,-2,1));
+        TextView number = styledText(value,15,false);
+        number.setGravity(Gravity.END);
+        number.setTypeface(Typeface.DEFAULT_BOLD);
+        number.setFontFeatureSettings("'tnum'");
+        line.addView(number,-2,-2);
+        line.setScreenReaderFocusable(true);
+        parent.addView(line,-1,-2);
+        return number;
+    }
+
+    private LinearLayout metricRow() {
         LinearLayout line = new LinearLayout(this) {
             @Override protected void onMeasure(int widthSpec,int heightSpec) {
                 int width=View.MeasureSpec.getSize(widthSpec);
@@ -2453,17 +2551,7 @@ public final class MainActivity extends Activity {
         };
         line.setBaselineAligned(false);
         line.setGravity(Gravity.CENTER_VERTICAL);
-        line.setPadding(0,dp(6),0,dp(6));
-        TextView name = styledText(title,15,false);
-        name.setPaddingRelative(0,0,dp(8),0);
-        line.addView(name,new LinearLayout.LayoutParams(0,-2,1));
-        TextView number = styledText(value,15,false);
-        number.setGravity(Gravity.END);
-        number.setTypeface(Typeface.DEFAULT_BOLD);
-        line.addView(number,-2,-2);
-        line.setScreenReaderFocusable(true);
-        parent.addView(line,-1,-2);
-        return number;
+        return line;
     }
 
     private String shortTime(long duration) {
@@ -2477,8 +2565,7 @@ public final class MainActivity extends Activity {
     private android.widget.ProgressBar statsBar(LinearLayout parent) {
         android.widget.ProgressBar bar = new android.widget.ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
         bar.setMax(1000);
-        bar.setProgressTintList(ColorStateList.valueOf(TEAL));
-        bar.setProgressBackgroundTintList(ColorStateList.valueOf(palette.border));
+        ReaderDesign.progress(bar,palette,dp(6));
         bar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         parent.addView(bar,-1,dp(9));
         return bar;
@@ -2498,7 +2585,7 @@ public final class MainActivity extends Activity {
         Button[] tabs = new Button[periods.length];
         LinearLayout selector = row();
         selector.setBaselineAligned(false);
-        selector.setBackground(panel(CARD,12));
+        selector.setBackground(ReaderDesign.panel(palette,dp(17),dp(1),false));
         selector.setPadding(dp(3),dp(3),dp(3),dp(3));
         boolean narrow = getResources().getConfiguration().screenWidthDp < 350 * textScale *
                 getResources().getConfiguration().fontScale;
@@ -2524,6 +2611,9 @@ public final class MainActivity extends Activity {
             tabs[i] = tab;
         }
         LinearLayout overview = statsCard(R.string.ui_listening_on_this_device,R.drawable.ic_notification_reading);
+        GradientDrawable lead=ReaderDesign.panel(palette,dp(19),dp(1),false);
+        lead.setColors(new int[]{palette.highlight(),CARD});
+        overview.setBackground(lead);
         TextView total = statsText(overview,"",29,TEAL);
         total.setTypeface(Typeface.DEFAULT_BOLD);
         TextView comparison = statsText(overview,"",14,MUTED);
@@ -2550,7 +2640,7 @@ public final class MainActivity extends Activity {
         details.setTextColor(TEAL);
         details.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         details.setPadding(0,dp(4),0,dp(4));
-        details.setBackground(surface(CARD));
+        details.setBackground(quietSurface());
         traffic.addView(details,-1,-2);
 
         Runnable refresh = () -> {
@@ -2565,7 +2655,7 @@ public final class MainActivity extends Activity {
                 tabs[i].setTag(Boolean.TRUE);
                 tabs[i].setSelected(active);
                 tabs[i].setTextColor(active ? palette.onAccent : INK);
-                tabs[i].setBackground(surface(active ? TEAL : CARD));
+                tabs[i].setBackground(active?surface(TEAL):quietSurface());
             }
             long bookTime = days == 0 ? current.total : current.lastDays(days);
             long radioTime = now.sum(MediaUsage.TIME,current.today,days);
@@ -3051,6 +3141,8 @@ public final class MainActivity extends Activity {
         screen(tr(R.string.ui_my_books), "");
         mountConnectionNotice();
         LinearLayout tabs = row();
+        tabs.setPadding(dp(4),dp(4),dp(4),dp(4));
+        tabs.setBackground(ReaderDesign.panel(palette,dp(17),dp(1),false));
         for (int i = 0; i < 2; i++) {
             final int tab = i;
             boolean active = kind == i;
@@ -3062,22 +3154,17 @@ public final class MainActivity extends Activity {
             item.setSelected(active);
             item.setEnabled(onlineLibrary() || i == 1);
             item.setGravity(Gravity.CENTER);
-            item.setBackground(surface(PAPER));
-            if (active) item.setTextColor(TEAL);
-            LinearLayout segment = new LinearLayout(this);
-            segment.setOrientation(LinearLayout.VERTICAL);
-            segment.addView(item);
-            View indicator = new View(this);
-            indicator.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            indicator.setBackgroundColor(active ? TEAL : palette.border);
-            segment.addView(indicator, new LinearLayout.LayoutParams(-1, dp(active ? 2 : 1)));
-            tabs.addView(segment, new LinearLayout.LayoutParams(0, -2, 1));
+            item.setBackground(active?surface(TEAL):quietSurface());
+            if (active) {
+                item.setTextColor(palette.onAccent);
+                item.setTypeface(Typeface.DEFAULT_BOLD);
+            }
+            tabs.addView(item,new LinearLayout.LayoutParams(0,-1,1));
         }
         append(tabs, 6);
         TextView totalsLabel = text("", 13, false);
         totalsLabel.setTextColor(MUTED);
-        totalsLabel.setLines(2);
-        totalsLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        totalsLabel.setMinLines(2);
         ShelfTotals totals = new ShelfTotals(totalsLabel, kind == 1);
         shelfTotals = totals;
         if (library != null || offlineShell) navigation();
@@ -3113,7 +3200,7 @@ public final class MainActivity extends Activity {
                 card.addView(title);
                 downloadProgress = new android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
                 downloadProgress.setMax(100);
-                downloadProgress.setProgressTintList(ColorStateList.valueOf(TEAL));
+                ReaderDesign.progress(downloadProgress,palette,dp(6));
                 downloadProgress.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
                 card.addView(downloadProgress, new LinearLayout.LayoutParams(-1, dp(12)));
                 downloadDetail = caption("", 13, MUTED);
@@ -3681,19 +3768,38 @@ public final class MainActivity extends Activity {
         toolbar.addView(new View(this), new LinearLayout.LayoutParams(dp(8), 1));
         downloadButton = playerControl("↓", tr(R.string.ui_download_book), false, this::toggleDownload);
         toolbar.addView(downloadButton);
-        append(toolbar, 5);
+        int toolbarWidth=getResources().getConfiguration().screenWidthDp;
+        int countControls=playback.author.trim().isEmpty()?3:4;
+        int target=Math.max(touchSize(0),Math.min(touchSize(48),
+                (Math.round(toolbarWidth*getResources().getDisplayMetrics().density)-dp(44))/countControls));
+        for (int i=0;i<toolbar.getChildCount();i++) {
+            View v=toolbar.getChildAt(i);
+            if (v instanceof Button) v.getLayoutParams().width=target;
+        }
+        append(toolbar, 7);
         refreshPlayerActions();
-        screenHeading(playback.bookTitle);
+        LinearLayout identity=new LinearLayout(this);
+        identity.setOrientation(LinearLayout.VERTICAL);
+        identity.setPaddingRelative(dp(15),dp(11),dp(15),dp(10));
+        GradientDrawable header=ReaderDesign.panel(palette,dp(19),dp(1),false);
+        header.setColors(new int[]{palette.highlight(),CARD});
+        identity.setBackground(header);
+        ReaderDesign.lift(identity,palette,dp(3),false);
+        TextView bookName=styledText(playback.bookTitle,22,true);
+        ReaderDesign.heading(bookName,palette,dp(1));
+        bookName.setPadding(0,0,0,dp(4));
+        identity.addView(bookName,-1,-2);
         if (!playback.author.isEmpty() || !playback.narrator.isEmpty()) {
             String byline = playback.author.isEmpty() ? "" : tr(R.string.ui_author) + playback.author;
             if (!playback.narrator.isEmpty()) byline += (byline.isEmpty() ? "" : "\n") + tr(R.string.ui_narrator) + playback.narrator;
-            text(byline, 14, false).setTextColor(MUTED);
+            statsText(identity,byline,15,INK);
         }
         long bytes = playerFacts().bytes;
-        TextView weight = text(bytes > 0 ? tr(R.string.book_size, megabytes(bytes)) : tr(R.string.ui_book_size_is_unknown), 14, false);
-        weight.setTextColor(MUTED);
-        TextView rating = text("", 14, false);
+        TextView weight=statsText(identity,bytes>0?tr(R.string.book_size,megabytes(bytes))
+                :tr(R.string.ui_book_size_is_unknown),14,MUTED);
+        TextView rating=statsText(identity,"",14,MUTED);
         rating.setVisibility(View.GONE);
+        append(identity,4);
         int back = preferences.getInt("jump_back", 15);
         int forward = preferences.getInt("jump_forward", 30);
         LinearLayout transport = row();
@@ -3703,16 +3809,21 @@ public final class MainActivity extends Activity {
         transport.addView(playButton);
         transport.addView(transportItem("↷", tr(R.string.ui_forward) + forward + tr(R.string.ui_sec), false, () -> playback.skip(forward * 1000)));
         transport.addView(transportItem("▶│", tr(R.string.ui_next_track), false, () -> playback.selectTrack(playback.track + 1, true)));
-        append(transport, 8);
+        arrangeTransport(transport);
         LinearLayout speedRow = row();
         speedRow.addView(playerControl("−", tr(R.string.ui_decrease_speed), false, () -> changeSpeed(-1)));
         speedValue = button("", false, this::quickSpeed);
         speedValue.setTextSize(fontSize(16));
+        speedValue.setTypeface(Typeface.DEFAULT_BOLD);
+        speedValue.setTextColor(TEAL);
+        speedValue.setBackground(quietSurface());
         speedValue.setGravity(Gravity.CENTER);
         speedValue.setText(tr(R.string.playback_speed, speedLabel(playback.speed)));
         speedRow.addView(speedValue, new LinearLayout.LayoutParams(0, -2, 1));
         speedRow.addView(playerControl("+", tr(R.string.ui_increase_speed), false, () -> changeSpeed(1)));
-        append(speedRow, 3);
+        speedRow.setBackground(ReaderDesign.panel(palette,dp(18),dp(1),false));
+        speedRow.setPadding(dp(3),dp(3),dp(3),dp(3));
+        append(speedRow, 1);
         scrubber = new SeekBar(this);
         scrubber.setContentDescription(tr(R.string.ui_position_in_the_current_track));
         scrubber.setAccessibilityDelegate(new View.AccessibilityDelegate() {
@@ -3723,7 +3834,7 @@ public final class MainActivity extends Activity {
             }
         });
         scrubber.setMinHeight(touchSize(48));
-        scrubber.setProgressTintList(ColorStateList.valueOf(TEAL));
+        ReaderDesign.progress(scrubber,palette,dp(7));
         scrubber.setThumbTintList(ColorStateList.valueOf(TEAL));
         scrubber.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onStartTrackingTouch(SeekBar bar) { seeking = true; }
@@ -3735,7 +3846,16 @@ public final class MainActivity extends Activity {
         append(scrubber, 3);
         bookTiming = new TimingCard(R.string.playback_progress_book, true);
         trackTiming = new TimingCard(R.string.playback_progress_track, false);
-        fragmentButton = action("", false, this::fragmentPicker);
+        LinearLayout picker=row();
+        fragmentButton=button("",false,this::fragmentPicker);
+        fragmentButton.setCompoundDrawablePadding(dp(6));
+        fragmentButton.setCompoundDrawablesRelative(null,null,tintedIcon(R.drawable.ic_catalog_next,TEAL,18),null);
+        picker.addView(fragmentButton,new LinearLayout.LayoutParams(0,-2,1));
+        timerButton=icon("☾",tr(R.string.ui_sleep_timer),false,this::sleepTimer);
+        LinearLayout.LayoutParams timerParams=new LinearLayout.LayoutParams(touchSize(52),-2);
+        timerParams.setMarginStart(dp(7));
+        picker.addView(timerButton,timerParams);
+        append(picker,6);
         LinearLayout comments = new LinearLayout(this);
         comments.setOrientation(LinearLayout.VERTICAL);
         append(comments, 5);
@@ -3749,41 +3869,68 @@ public final class MainActivity extends Activity {
         private final TextView elapsed;
         private final TextView remaining;
         private final TextView total;
+        private final android.widget.ProgressBar progressLine;
+        private final LinearLayout metrics=new LinearLayout(MainActivity.this);
+        private final boolean columns;
 
         TimingCard(int title, boolean showTotal) {
             panel.setOrientation(LinearLayout.VERTICAL);
-            panel.setBackground(surface(CARD));
-            panel.setPaddingRelative(dp(12), dp(10), dp(12), dp(10));
+            panel.setBackground(ReaderDesign.panel(palette,dp(17),dp(1),false));
+            panel.setPaddingRelative(dp(14),dp(10),dp(14),dp(9));
             panel.setScreenReaderFocusable(true);
             panel.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
 
             TextView heading = styledText(tr(title), 16, true);
             heading.setTextColor(TEAL);
-            heading.setPadding(0, 0, 0, dp(4));
+            heading.setCompoundDrawablesRelative(tintedIcon(showTotal?R.drawable.ic_shelf_book:R.drawable.ic_play,TEAL,17),null,null,null);
+            heading.setCompoundDrawablePadding(dp(7));
+            heading.setGravity(Gravity.CENTER_VERTICAL);
+            heading.setPadding(0,0,0,dp(4));
             heading.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             panel.addView(heading);
+            progressLine=statsBar(panel);
+            // Compare measured localized labels and a long duration with the actual window.
+            TextView probe=styledText("",16,false);
+            probe.setTypeface(Typeface.DEFAULT_BOLD);
+            float required=probe.getPaint().measureText("≈ 100:00:00");
+            probe.setTextSize(fontSize(14));
+            for (int id:new int[]{R.string.playback_progress_listened,R.string.playback_progress_remaining,R.string.playback_progress_total})
+                required=Math.max(required,probe.getPaint().measureText(tr(id)));
+            int available=Math.round(getResources().getConfiguration().screenWidthDp*
+                    getResources().getDisplayMetrics().density)-dp(56);
+            columns=available>=(showTotal?3:2)*(required+dp(5));
+            metrics.setOrientation(columns?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
+            metrics.setBaselineAligned(false);
+            panel.addView(metrics,-1,-2);
             elapsed = metric(R.string.playback_progress_listened);
             remaining = metric(R.string.playback_progress_remaining);
             total = showTotal ? metric(R.string.playback_progress_total) : null;
             append(panel, 7);
         }
 
+        void progress(long elapsedMs,long totalMs) {
+            boolean known=totalMs>0 && elapsedMs>=0;
+            progressLine.setVisibility(known?View.VISIBLE:View.INVISIBLE);
+            if (known)progressLine.setProgress((int)Math.min(1000,1000d*elapsedMs/totalMs));
+        }
+
         private TextView metric(int labelResource) {
-            LinearLayout line = row();
-            line.setGravity(Gravity.TOP);
-            line.setPadding(0, dp(3), 0, dp(3));
+            LinearLayout line=columns?new LinearLayout(MainActivity.this):metricRow();
+            if (columns)line.setOrientation(LinearLayout.VERTICAL);
+            line.setPadding(0,dp(3),0,dp(3));
             line.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
             TextView label = styledText(tr(labelResource), 14, false);
             label.setTextColor(MUTED);
-            label.setPaddingRelative(0, 0, dp(10), 0);
-            line.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
+            label.setPaddingRelative(0,0,columns?0:dp(10),columns?dp(2):0);
+            if (columns) label.setGravity(Gravity.CENTER);
+            line.addView(label,columns?new LinearLayout.LayoutParams(-1,-2):new LinearLayout.LayoutParams(0,-2,1));
             TextView value = styledText("", 16, false);
             value.setTypeface(Typeface.create("sans-serif-medium",
                     preferences.getBoolean("bold_text", false) ? Typeface.BOLD : Typeface.NORMAL));
-            value.setGravity(Gravity.END);
+            value.setGravity(columns?Gravity.CENTER:Gravity.END);
             value.setFontFeatureSettings("'tnum'");
-            line.addView(value, new LinearLayout.LayoutParams(-2, -2));
-            panel.addView(line, new LinearLayout.LayoutParams(-1, -2));
+            line.addView(value,new LinearLayout.LayoutParams(columns?-1:-2,-2));
+            metrics.addView(line,columns?new LinearLayout.LayoutParams(0,-2,1):new LinearLayout.LayoutParams(-1,-2));
             return value;
         }
     }
@@ -4046,7 +4193,7 @@ public final class MainActivity extends Activity {
             entry.setTextSize(fontSize(15));
             entry.setIncludeFontPadding(false);
             entry.setTextColor(INK);
-            entry.setBackgroundColor(CARD);
+            entry.setBackground(ReaderDesign.panel(palette,dp(14),dp(1),false));
             entry.setPadding(dp(9), dp(5), dp(9), dp(5));
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
             params.bottomMargin = dp(4);
@@ -4056,19 +4203,51 @@ public final class MainActivity extends Activity {
 
     private Button playerControl(String glyph, String label, boolean primary, Runnable callback) {
         Button view = icon(glyph, label, primary, callback);
-        view.setMinHeight(touchSize(primary ? 60 : 54));
-        view.setBackground(buttonSurface(primary, 9, primary ? TEAL : palette.contrast ? INK : palette.border));
-        view.setElevation(palette.contrast ? 0 : dp(primary ? 3 : 1));
+        view.setMinHeight(touchSize(primary?64:48));
+        view.setBackground(buttonSurface(primary,primary?40:16,0));
+        ReaderDesign.lift(view,palette,dp(primary?7:1),primary);
         setIcon(view, glyph, primary, primary ? 32 : 27);
         return view;
     }
 
     private Button transportItem(String glyph, String label, boolean primary, Runnable callback) {
         Button view = playerControl(glyph, label, primary, callback);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
-        params.setMargins(dp(2), 0, dp(2), 0);
-        view.setLayoutParams(params);
+        if (glyph.equals("↶") || glyph.equals("↷")) {
+            boolean forward=glyph.equals("↷");
+            int seconds=preferences.getInt(forward?"jump_forward":"jump_back",forward?30:15);
+            ReaderDesign.SkipGlyph jump=new ReaderDesign.SkipGlyph(seconds,forward,INK,preferences.getBoolean("bold_text",false));
+            android.graphics.drawable.LayerDrawable symbol=new android.graphics.drawable.LayerDrawable(
+                    new android.graphics.drawable.Drawable[]{jump});
+            symbol.setLayerSize(0,dp(34),dp(34));
+            symbol.setLayerGravity(0,Gravity.CENTER);
+            view.setForeground(symbol);
+        }
+        view.setTooltipText(label);
+        if (!primary) {
+            view.setBackground(quietSurface());
+            view.setElevation(0);
+        }
+        int diameter=touchSize(64);
+        view.setLayoutParams(primary?new LinearLayout.LayoutParams(diameter,diameter)
+                :new LinearLayout.LayoutParams(0,touchSize(52),1));
         return view;
+    }
+
+    private void arrangeTransport(LinearLayout transport) {
+        int inner=getWindowManager().getCurrentWindowMetrics().getBounds().width()-dp(28);
+        if (inner<4*touchSize(48)+touchSize(64)+dp(8)) {
+            // Never shrink the five targets below the Android touch minimum.
+            LinearLayout chapters=row();
+            View previous=transport.getChildAt(0), next=transport.getChildAt(4);
+            transport.removeView(next);
+            transport.removeView(previous);
+            chapters.addView(previous);
+            chapters.addView(next);
+            append(chapters,2);
+        }
+        transport.setClipChildren(false);
+        transport.setPadding(0,dp(7),0,dp(7));
+        append(transport,5);
     }
 
     private void refreshPlayerActions() {
@@ -4107,6 +4286,13 @@ public final class MainActivity extends Activity {
         EditText number = new EditText(this);
         number.setHint(tr(R.string.ui_number_from_1_to) + playback.tracks.size());
         number.setInputType(InputType.TYPE_CLASS_NUMBER);
+        number.setBackgroundTintList(null);
+        number.setBackground(ReaderDesign.field(palette,dp(14),dp(1)));
+        number.setTextColor(INK);
+        number.setHintTextColor(MUTED);
+        number.setTextSize(fontSize(16));
+        number.setPaddingRelative(dp(14),dp(10),dp(14),dp(10));
+        number.setMinHeight(touchSize(48));
         AlertDialog popup = dialog().setTitle(tr(R.string.ui_go_to_track)).setView(number)
                 .setPositiveButton(tr(R.string.ui_go), null).setNegativeButton(tr(R.string.ui_cancel), null).show();
         popup.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
@@ -4213,6 +4399,18 @@ public final class MainActivity extends Activity {
         boolean approximateRemaining = remaining < 0 && approximate > 0
                 && progress.elapsed >= 0 && progress.elapsed <= approximate;
         if (approximateRemaining) remaining = approximate - progress.elapsed;
+        bookTiming.progress(progress.elapsed,displayedTotal);
+        trackTiming.progress(progress.fragmentElapsed,fragmentDuration);
+        boolean sleeping=playback.sleepDeadline>android.os.SystemClock.elapsedRealtime();
+        if (timerButton.getTag()==null || timerButton.isSelected()!=sleeping) {
+            timerButton.setSelected(sleeping);
+            timerButton.setTag(sleeping);
+            timerButton.setBackground(sleeping?surface(TEAL):surface(CARD));
+            setIcon(timerButton,"☾",sleeping,24);
+            String timerLabel=tr(sleeping?R.string.ui_sleep_timer_on:R.string.ui_sleep_timer);
+            timerButton.setContentDescription(timerLabel);
+            timerButton.setTooltipText(timerLabel);
+        }
         boolean bookChanged = updateTiming(bookTiming.elapsed, progress.elapsed, false);
         bookChanged |= updateTiming(bookTiming.remaining, remaining, approximateRemaining);
         bookChanged |= updateTiming(bookTiming.total, displayedTotal, approximate > 0);
@@ -4231,6 +4429,7 @@ public final class MainActivity extends Activity {
         String control = playing ? tr(R.string.ui_pause_playback) : tr(R.string.ui_play);
         if (!control.contentEquals(playButton.getContentDescription())) {
             playButton.setContentDescription(control);
+            playButton.setTooltipText(control);
             setIcon(playButton, playing ? "Ⅱ" : "▶", true, 32);
         }
         scrubber.setEnabled(duration > 0);

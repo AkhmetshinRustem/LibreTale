@@ -32,10 +32,8 @@ final class ReaderDialog extends AlertDialog.Builder {
     @Override public AlertDialog.Builder setTitle(CharSequence title) {
         TextView heading = new TextView(getContext());
         heading.setText(title);
-        heading.setAccessibilityHeading(true);
-        heading.setTypeface(Typeface.DEFAULT_BOLD);
+        ReaderDesign.heading(heading,theme,dp(1));
         heading.setTextSize(19*font);
-        heading.setTextColor(theme.accent);
         heading.setPaddingRelative(dp(20),dp(18),dp(20),dp(10));
         return setCustomTitle(heading);
     }
@@ -55,7 +53,11 @@ final class ReaderDialog extends AlertDialog.Builder {
                 row.setMinHeight(Math.max(dp(52),touchHeight()));
                 row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
                 row.setPaddingRelative(dp(20),dp(10),dp(16),dp(10));
-                row.setBackgroundColor(active ? theme.surface : android.graphics.Color.TRANSPARENT);
+                GradientDrawable tile=new GradientDrawable();
+                tile.setColor(active ? theme.highlight() : theme.surface);
+                tile.setCornerRadius(dp(12));
+                if(active) tile.setStroke(dp(1),theme.accent);
+                row.setBackground(ReaderDesign.interactive(theme,tile,dp(12),dp(1)));
                 if (row instanceof CheckedTextView)
                     ((CheckedTextView)row).setCheckMarkTintList(ColorStateList.valueOf(active ? theme.accent : theme.muted));
                 return row;
@@ -74,10 +76,13 @@ final class ReaderDialog extends AlertDialog.Builder {
     @Override public AlertDialog create() {
         AlertDialog dialog = super.create();
         dialog.setOnShowListener(ignored -> {
-            GradientDrawable panel = new GradientDrawable();
-            panel.setColor(theme.paper);
-            panel.setCornerRadius(dp(18));
-            if (theme.contrast) panel.setStroke(dp(2),theme.border);
+            GradientDrawable panel = ReaderDesign.panel(theme,dp(21),dp(1),false);
+            if(dialog.getListView()!=null){
+                android.widget.ListView list=dialog.getListView();
+                list.setPadding(dp(8),dp(4),dp(8),dp(4));
+                list.setDivider(null);
+                list.setDividerHeight(dp(3));
+            }
             Window window = dialog.getWindow();
             window.setBackgroundDrawable(panel);
             window.setDimAmount(0.45f);
@@ -93,6 +98,10 @@ final class ReaderDialog extends AlertDialog.Builder {
                 Button button = dialog.getButton(id);
                 if (button == null) continue;
                 button.setAllCaps(false);
+                button.setBackgroundTintList(null);
+                button.setBackground(ReaderDesign.interactive(theme,
+                        ReaderDesign.panel(theme,dp(14),dp(1),false),dp(14),dp(1)));
+                button.setPaddingRelative(dp(12),dp(8),dp(12),dp(8));
                 button.setTextColor(theme.accent);
                 button.setTextSize(15*font);
                 button.setSingleLine(false);

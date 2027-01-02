@@ -99,6 +99,11 @@ final class RadioScreen extends ContextWrapper {
         Button button = new Button(this);
         button.setText(title);
         button.setAllCaps(false);
+        button.setSingleLine(false);
+        button.setLetterSpacing(0);
+        button.setHyphenationFrequency(android.text.Layout.HYPHENATION_FREQUENCY_NONE);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
         if (manage) button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         button.setTextColor(new android.content.res.ColorStateList(
                 new int[][]{new int[]{-android.R.attr.state_enabled},new int[0]},
@@ -111,8 +116,7 @@ final class RadioScreen extends ContextWrapper {
         button.setMinHeight(Math.max(dp(48), Math.round(48 * getResources().getDisplayMetrics().density)));
         button.setBackgroundTintList(null);
         button.setBackground(new android.graphics.drawable.InsetDrawable(
-                new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(
-                        theme.light ? 0x26000000 : 0x26FFFFFF),card(false),null),0,dp(2),0,dp(2)));
+                ReaderDesign.interactive(theme,card(false),dp(15),dp(1)),0,dp(2),0,dp(2)));
         button.setOnClickListener(v -> click.run());
         return button;
     }
@@ -126,11 +130,7 @@ final class RadioScreen extends ContextWrapper {
     }
 
     private GradientDrawable card(boolean highlighted) {
-        GradientDrawable shape = new GradientDrawable();
-        shape.setColor(theme.surface);
-        shape.setCornerRadius(dp(10));
-        if (highlighted || theme.contrast) shape.setStroke(dp(2), highlighted ? theme.accent : theme.border);
-        return shape;
+        return ReaderDesign.panel(theme,dp(15),dp(1),highlighted);
     }
 
     private android.graphics.drawable.Drawable icon(int resource, int size) {
@@ -138,6 +138,26 @@ final class RadioScreen extends ContextWrapper {
         image.setTint(theme.accent);
         image.setBounds(0,0,dp(size),dp(size));
         return image;
+    }
+
+    private boolean pairedFilters;
+
+    private void categoryLabel(int index,int total,String selection) {
+        Button button=categoryButtons[index];
+        String name=tr(categories[index]);
+        boolean active=!selection.isEmpty();
+        String value=active?selection:java.text.NumberFormat.getIntegerInstance(AppLanguage.locale()).format(total);
+        String prefix=name+(pairedFilters?"\n":" · ");
+        android.text.SpannableString label=new android.text.SpannableString(prefix+value);
+        label.setSpan(new android.text.style.ForegroundColorSpan(active?theme.accent:theme.muted),
+                prefix.length(),label.length(),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        if (!bold) label.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD),
+                0,name.length(),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        button.setText(label);
+        if (button.isSelected()!=active) {
+            button.setSelected(active);
+            button.setBackground(ReaderDesign.interactive(theme,card(active),dp(15),dp(1)));
+        }
     }
 
     private void directoryHeader() {
@@ -154,20 +174,39 @@ final class RadioScreen extends ContextWrapper {
         }
         header.addView(directory);
         int[] icons = {R.drawable.ic_radio_globe, R.drawable.ic_radio_genres, R.drawable.ic_radio_languages, R.drawable.ic_radio_tag};
+        int available=getWindowManager().getCurrentWindowMetrics().getBounds().width()-dp(28);
+        TextView probe=label("",15);
+        probe.setTypeface(Typeface.DEFAULT_BOLD);
+        pairedFilters=available>=dp(292);
+        for (int title:categories)
+            if (probe.getPaint().measureText(tr(title))+dp(53)>available/2f) pairedFilters=false;
+        LinearLayout pair=null;
         for (int i = 0; i < categories.length; i++) {
             int index = i;
             Button entry = button(tr(categories[i]), () -> chooseCategory(index));
             entry.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            entry.setTextSize(16 * font);
-            entry.setPaddingRelative(dp(14),dp(9),dp(12),dp(9));
-            entry.setCompoundDrawablesRelative(icon(icons[i],22),null,icon(R.drawable.ic_catalog_next,18),null);
-            entry.setCompoundDrawablePadding(dp(12));
-            entry.setBackgroundTintList(null);
-            entry.setBackground(new android.graphics.drawable.RippleDrawable(
-                    android.content.res.ColorStateList.valueOf(theme.light ? 0x22000000 : 0x22FFFFFF), card(false), null));
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1,-2);
-            params.bottomMargin = dp(5);
-            directory.addView(entry,params);
+            entry.setTextSize(15*font);
+            entry.setPaddingRelative(dp(11),dp(8),dp(10),dp(8));
+            entry.setCompoundDrawablesRelative(icon(icons[i],21),null,
+                    pairedFilters?null:icon(R.drawable.ic_catalog_next,18),null);
+            entry.setCompoundDrawablePadding(dp(8));
+            entry.setBackground(ReaderDesign.interactive(theme,card(false),dp(15),dp(1)));
+            if (pairedFilters) {
+                if (i%2==0) {
+                    pair=new LinearLayout(this);
+                    pair.setBaselineAligned(false);
+                    LinearLayout.LayoutParams line=new LinearLayout.LayoutParams(-1,-2);
+                    line.bottomMargin=dp(6);
+                    directory.addView(pair,line);
+                }
+                LinearLayout.LayoutParams column=new LinearLayout.LayoutParams(0,-1,1);
+                if (i%2==0) column.setMarginEnd(dp(6));
+                pair.addView(entry,column);
+            } else {
+                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1,-2);
+                params.bottomMargin = dp(5);
+                directory.addView(entry,params);
+            }
             categoryButtons[i] = entry;
         }
         header.addView(count);
@@ -200,9 +239,7 @@ final class RadioScreen extends ContextWrapper {
         page.setAccessibilityPaneTitle(title);
         LinearLayout top = row();
         TextView heading = label(title,23);
-        heading.setTypeface(Typeface.DEFAULT_BOLD);
-        heading.setTextColor(theme.accent);
-        heading.setIncludeFontPadding(false);
+        ReaderDesign.heading(heading,theme,dp(1));
         heading.setPaddingRelative(dp(4),dp(12),dp(4),dp(10));
         heading.setAccessibilityHeading(true);
         cell(top, heading);
@@ -326,6 +363,7 @@ final class RadioScreen extends ContextWrapper {
         LinearLayout summary = new LinearLayout(this);
         summary.setOrientation(LinearLayout.VERTICAL);
         summary.setBackground(card(false));
+        ReaderDesign.lift(summary,theme,dp(2),false);
         summary.setPadding(dp(10),dp(10),dp(10),dp(10));
         body.addView(summary,-1,-2);
         phase = label("",17);
@@ -337,7 +375,7 @@ final class RadioScreen extends ContextWrapper {
         percent.setTextColor(theme.accent);
         summary.addView(percent);
         progress = new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
-        progress.setProgressTintList(android.content.res.ColorStateList.valueOf(theme.accent));
+        ReaderDesign.progress(progress,theme,dp(8));
         progress.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         summary.addView(progress,-1,dp(16));
         report = label("",16);
@@ -352,7 +390,8 @@ final class RadioScreen extends ContextWrapper {
         body.addView(count);
         check = button("",this::startCheck);
         check.setTextColor(theme.onAccent);
-        check.setBackgroundTintList(android.content.res.ColorStateList.valueOf(theme.accent));
+        check.setBackground(ReaderDesign.interactive(theme,ReaderDesign.primary(theme,dp(15)),dp(15),dp(1)));
+        ReaderDesign.lift(check,theme,dp(3),true);
         body.addView(check,-1,-2);
         restart = button(tr(R.string.radio_restart),this::confirmCheck);
         body.addView(restart,-1,-2);
@@ -448,8 +487,7 @@ final class RadioScreen extends ContextWrapper {
         panel.setPadding(dp(12),dp(12),dp(12),dp(12));
         panel.setAccessibilityPaneTitle(titleText);
         GradientDrawable surface = card(false);
-        surface.setColor(theme.paper);
-        surface.setCornerRadius(dp(18));
+        surface.setCornerRadius(dp(22));
         panel.setBackground(surface);
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
@@ -471,11 +509,17 @@ final class RadioScreen extends ContextWrapper {
         dialog.setContentView(panel);
         Window window = dialog.getWindow();
         window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
-        window.setDimAmount(0.45f);
+        window.setDimAmount(0.54f);
         dialog.show();
         android.graphics.Rect bounds = getWindowManager().getCurrentWindowMetrics().getBounds();
         int width = Math.min(dp(480),Math.round(bounds.width() * 0.92f));
-        int maxHeight = Math.round(bounds.height() * 0.78f);
+        if (bounds.height()>bounds.width() && bounds.width()<dp(640)) {
+            window.setGravity(Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);
+            WindowManager.LayoutParams attrs=window.getAttributes();
+            attrs.y=dp(12);
+            window.setAttributes(attrs);
+        }
+        int maxHeight = Math.round(bounds.height() * 0.84f);
         panel.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(maxHeight,View.MeasureSpec.AT_MOST));
         window.setLayout(width,panel.getMeasuredHeight());
@@ -494,7 +538,8 @@ final class RadioScreen extends ContextWrapper {
                         TextView row = recycled instanceof TextView ? (TextView) recycled : label("",16);
                         row.setText(getItem(position));
                         row.setPaddingRelative(dp(16),dp(12),dp(16),dp(12));
-                        row.setBackgroundColor(theme.paper);
+                        row.setBackground(card(false));
+                        row.setMinHeight(touch());
                         return row;
                     }
                 },null)
@@ -550,14 +595,15 @@ final class RadioScreen extends ContextWrapper {
         toggle.setText(tr(title));
         toggle.setTextSize(15*font);
         toggle.setTextColor(theme.ink);
-        toggle.setBackground(card(false));
+        toggle.setBackground(ReaderDesign.interactive(theme,card(false),dp(15),dp(1)));
         toggle.setPaddingRelative(dp(12),dp(10),dp(12),dp(10));
-        toggle.setMinHeight(dp(48));
+        toggle.setMinHeight(touch());
+        toggle.setSingleLine(false);
         toggle.setSwitchPadding(dp(10));
         int[][] states = {{android.R.attr.state_checked},{}};
         toggle.setThumbTintList(new android.content.res.ColorStateList(states,new int[]{theme.accent,theme.muted}));
         toggle.setTrackTintList(new android.content.res.ColorStateList(states,
-                new int[]{(theme.accent & 0xffffff) | 0x66000000,theme.border}));
+                new int[]{ReaderTheme.mix(theme.surface,theme.accent,40),theme.border}));
         toggle.setChecked(RadioExtras.prefs(this).getBoolean(key,fallback));
         toggle.setOnCheckedChangeListener((v,on) -> {
             RadioExtras.prefs(this).edit().putBoolean(key,on).apply();
@@ -691,14 +737,15 @@ final class RadioScreen extends ContextWrapper {
         reportPlays.setText(tr(R.string.rb_share));
         reportPlays.setTextSize(15 * font);
         reportPlays.setTextColor(theme.ink);
-        reportPlays.setBackground(card(false));
+        reportPlays.setBackground(ReaderDesign.interactive(theme,card(false),dp(15),dp(1)));
         reportPlays.setPaddingRelative(dp(12),dp(10),dp(12),dp(10));
-        reportPlays.setMinHeight(dp(48));
+        reportPlays.setMinHeight(touch());
+        reportPlays.setSingleLine(false);
         reportPlays.setSwitchPadding(dp(10));
         int[][] states = {{android.R.attr.state_checked},{}};
         reportPlays.setThumbTintList(new android.content.res.ColorStateList(states,new int[]{theme.accent,theme.muted}));
         reportPlays.setTrackTintList(new android.content.res.ColorStateList(states,
-                new int[]{(theme.accent & 0xffffff) | 0x66000000,theme.border}));
+                new int[]{ReaderTheme.mix(theme.surface,theme.accent,40),theme.border}));
         reportPlays.setChecked(browser.getBoolean(RadioBrowser.REPORT,false));
         reportPlays.setOnCheckedChangeListener((v,enabled) -> browser.edit().putBoolean(RadioBrowser.REPORT,enabled).apply());
         body.addView(reportPlays,-1,-2);
@@ -750,7 +797,6 @@ final class RadioScreen extends ContextWrapper {
         scroll.addView(body);
         prompt.setContentView(scroll);
         GradientDrawable surface = card(false);
-        surface.setColor(theme.paper);
         prompt.getWindow().setBackgroundDrawable(surface);
         prompt.show();
         int width = getWindowManager().getCurrentWindowMetrics().getBounds().width();
@@ -943,7 +989,7 @@ final class RadioScreen extends ContextWrapper {
                 item = new LinearLayout(RadioScreen.this);
                 item.setOrientation(LinearLayout.VERTICAL);
                 item.setPadding(dp(8),dp(5),dp(8),dp(5));
-                item.setMinimumHeight(dp(52));
+                item.setMinimumHeight(Math.max(touch(),dp(52)));
                 item.setScreenReaderFocusable(true);
                 TextView title = label("",17);
                 title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -975,7 +1021,7 @@ final class RadioScreen extends ContextWrapper {
                 });
             }
             boolean playing = station.values[4].equals(RadioService.url);
-            item.setBackground(card(playing));
+            item.setBackground(ReaderDesign.interactive(theme,card(playing),dp(15),dp(1)));
             TextView title = (TextView)item.getChildAt(0);
             title.setTextColor(playing ? theme.accent : theme.ink);
             boolean favorite = favorites.contains(RadioCatalog.identity(station));
@@ -1027,8 +1073,7 @@ final class RadioScreen extends ContextWrapper {
                 if (ticket != request || isDestroyed()) return;
                 if (directory != null) {
                     for (int i = 0; i < categories.length; i++) {
-                        categoryButtons[i].setText(tr(categories[i]) + " · " +
-                                (active[i].isEmpty() ? totals[i] : active[i]));
+                        categoryLabel(i,totals[i],active[i]);
                     }
                 }
                 visible = matches;
@@ -1047,10 +1092,7 @@ final class RadioScreen extends ContextWrapper {
     }
 
     private GradientDrawable searchOutline() {
-        GradientDrawable outline = card(false);
-        outline.setStroke(dp(2),new android.content.res.ColorStateList(
-                new int[][]{new int[]{android.R.attr.state_focused},new int[0]}, new int[]{theme.accent,theme.muted}));
-        return outline;
+        return ReaderDesign.field(theme,dp(15),dp(1));
     }
 
     private int touch() {
@@ -1062,8 +1104,7 @@ final class RadioScreen extends ContextWrapper {
         int inset = (size - dp(24)) / 2;
         ImageButton view = new ImageButton(this);
         view.setBackgroundTintList(null);
-        view.setBackground(new android.graphics.drawable.RippleDrawable(
-                android.content.res.ColorStateList.valueOf(theme.light ? 0x22000000 : 0x22FFFFFF),card(false),null));
+        view.setBackground(ReaderDesign.interactive(theme,card(false),dp(15),dp(1)));
         view.setScaleType(ImageView.ScaleType.FIT_CENTER);
         view.setPadding(inset,inset,inset,inset);
         view.setImageDrawable(icon(drawable,24));
@@ -1080,8 +1121,8 @@ final class RadioScreen extends ContextWrapper {
         favoriteButton.setSelected(favoritesOnly);
         favoriteButton.setImageTintList(android.content.res.ColorStateList.valueOf(
                 favoritesOnly ? theme.onAccent : theme.accent));
-        favoriteButton.setBackgroundTintList(android.content.res.ColorStateList.valueOf(
-                favoritesOnly ? theme.accent : theme.surface));
+        favoriteButton.setBackground(ReaderDesign.interactive(theme,
+                favoritesOnly?ReaderDesign.primary(theme,dp(15)):card(false),dp(15),dp(1)));
     }
 
     private int favoriteAction(Station station) {
@@ -1172,8 +1213,8 @@ final class RadioScreen extends ContextWrapper {
                     option.setTextColor(active ? theme.accent : theme.ink);
                     option.setTextSize(16 * font);
                     option.setCheckMarkTintList(android.content.res.ColorStateList.valueOf(active ? theme.accent : theme.muted));
-                    option.setBackgroundColor(active ? theme.surface : theme.paper);
-                    option.setMinHeight(dp(52));
+                    option.setBackground(ReaderDesign.interactive(theme,card(active),dp(15),dp(1)));
+                    option.setMinHeight(Math.max(touch(),dp(52)));
                     option.setLayoutParams(new AbsListView.LayoutParams(-1,-2));
                     option.setSingleLine(false);
                     option.setPaddingRelative(dp(20),dp(12),dp(16),dp(12));
@@ -1206,11 +1247,6 @@ final class RadioScreen extends ContextWrapper {
                         window.dismiss();
                         filter();
                     }).setNegativeButton(tr(R.string.ui_cancel),null).show();
-            GradientDrawable background = new GradientDrawable();
-            background.setColor(theme.paper);
-            background.setCornerRadius(dp(18));
-            background.setStroke(dp(1),theme.border);
-            dialog.getWindow().setBackgroundDrawable(background);
             dialog.getListView().setSelection(checked);
             if (query.getParent() != null) {
                 dialog.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
@@ -1515,7 +1551,7 @@ final class RadioScreen extends ContextWrapper {
             input.setTextSize(16 * font);
             input.setBackgroundTintList(null);
             input.setPaddingRelative(dp(12),dp(9),dp(12),dp(9));
-            input.setMinHeight(dp(48));
+            input.setMinHeight(touch());
             input.setTextColor(theme.ink);
             input.setHintTextColor(theme.muted);
             input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | (i == 4
@@ -1524,12 +1560,7 @@ final class RadioScreen extends ContextWrapper {
                     : android.view.inputmethod.EditorInfo.IME_ACTION_NEXT);
             if (i == 4) input.setHint("https://…");
             input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(i == 5 ? 4096 : i == 4 ? 2048 : 256)});
-            android.graphics.drawable.StateListDrawable states = new android.graphics.drawable.StateListDrawable();
-            states.addState(new int[]{android.R.attr.state_focused},card(true));
-            GradientDrawable idle = card(false);
-            idle.setStroke(Math.max(1,dp(1)),theme.border);
-            states.addState(new int[0],idle);
-            input.setBackground(states);
+            input.setBackground(searchOutline());
             input.setId(View.generateViewId());
             title.setLabelFor(input.getId());
             input.setSingleLine();
@@ -1540,8 +1571,7 @@ final class RadioScreen extends ContextWrapper {
         Button save = button(tr(R.string.radio_save),() -> {});
         save.setGravity(Gravity.CENTER);
         save.setTextColor(theme.onAccent);
-        GradientDrawable primary = card(false);
-        primary.setColor(theme.accent);
+        GradientDrawable primary = ReaderDesign.primary(theme,dp(15));
         save.setBackground(new android.graphics.drawable.RippleDrawable(
                 android.content.res.ColorStateList.valueOf(0x26000000),primary,null));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1,-2);
